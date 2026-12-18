@@ -1,0 +1,1 @@
+package { name = "yaml", version = "0.0.1", description = "YAML 1.2: reading and writing YAML text, as a document tree and to a program's own types" }
