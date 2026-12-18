@@ -1,0 +1,122 @@
+module tests
+
+// The yaml-test-suite (github.com/yaml/yaml-test-suite, data release 2022-01-17, MIT licence, in
+// `tests/suite/`): each case's `in.yaml` is parsed and its events written in the suite's notation and
+// compared with `test.event`; a case with an `error` file must fail to parse.
+import avin.fs
+import dev.avinlang.yaml
+import dev.avinlang.yaml.{Event, EventKind, ScalarStyle, CollectionStyle}
+
+val suiteDir = "tests/suite"
+
+// Every case's id: the directory's name, and `name/NN` for a directory of numbered cases.
+caseIds() -> Vector[string]
+  val out = Buffer[string]()
+  for name in fs.listDir(suiteDir).ok.get
+    val dir = s"$suiteDir/$name"
+    if fs.exists(s"$dir/in.yaml")
+      out.addOne(name)
+    elif fs.isDir(dir)
+      for sub in fs.listDir(dir).ok.get
+        if fs.exists(s"$dir/$sub/in.yaml") then out.addOne(s"$name/$sub")
+  out.toVector
+
+// A scalar's text as the notation writes it, with a backslash, a line feed, a carriage return, a
+// tab and a backspace escaped.
+escaped(value: string) -> string
+  val out = StringWriter()
+  for c in value.chars
+    c match
+      '\\' -> out.write("\\\\")
+      '\n' -> out.write("\\n")
+      '\r' -> out.write("\\r")
+      '\t' -> out.write("\\t")
+      '\u{8}' -> out.write("\\b")
+      _ -> out.writeChar(c)
+  out.text
+
+properties(anchor: Option[string], tag: Option[string]) -> string
+  val a = anchor match
+    Some(name) -> s" &$name"
+    None -> ""
+  val t = tag match
+    Some(name) -> s" <$name>"
+    None -> ""
+  a + t
+
+// One event in the suite's notation.
+notation(kind: EventKind) -> string = kind match
+  EventKind.StreamStart -> "+STR"
+  EventKind.StreamEnd -> "-STR"
+  EventKind.DocumentStart(explicit, _, _) -> if explicit then "+DOC ---" else "+DOC"
+  EventKind.DocumentEnd(explicit) -> if explicit then "-DOC ..." else "-DOC"
+  EventKind.Alias(name) -> s"=ALI *$name"
+  EventKind.Scalar(anchor, tag, value, style) ->
+    val mark = style match
+      ScalarStyle.Plain -> ":"
+      ScalarStyle.SingleQuoted -> "'"
+      ScalarStyle.DoubleQuoted -> "\""
+      ScalarStyle.Literal -> "|"
+      ScalarStyle.Folded -> ">"
+    s"=VAL${properties(anchor, tag)} $mark${escaped(value)}"
+  EventKind.SequenceStart(anchor, tag, style) ->
+    val flow = if style is CollectionStyle.Flow then " []" else ""
+    s"+SEQ$flow${properties(anchor, tag)}"
+  EventKind.SequenceEnd -> "-SEQ"
+  EventKind.MappingStart(anchor, tag, style) ->
+    val flow = if style is CollectionStyle.Flow then " {}" else ""
+    s"+MAP$flow${properties(anchor, tag)}"
+  EventKind.MappingEnd -> "-MAP"
+
+// Where two event listings part: the number of the first event that differs and both versions of it.
+firstDifference(expected: Vector[string], got: Vector[string]) -> string
+  var i = 0
+  while i < expected.length && i < got.length && expected(i) == got(i)
+    i += 1
+  val e = if i < expected.length then expected(i) else "(end)"
+  val g = if i < got.length then got(i) else "(end)"
+  s"event ${i + 1} differs: expected `$e`, got `$g`"
+
+// What is wrong with case `id`, or `None` where it passes.
+check(id: string) -> Option[string]
+  val dir = s"$suiteDir/$id"
+  val input = fs.readText(s"$dir/in.yaml").ok.get
+  val mustFail = fs.exists(s"$dir/error")
+  yaml.events(input) match
+    Ok(events) ->
+      if mustFail then return Some("parsed, but must fail")
+      val got = events.map(e -> notation(e.kind)).mkString("\n")
+      val expected = fs.readText(s"$dir/test.event").ok.get.stripTrailing
+      if got == expected then None else Some(firstDifference(expected.split("\n"), got.split("\n")))
+    Err(e) -> if mustFail then None else Some(s"failed: $e")
+
+// The cases known to fail, each pinned by an ignored test below.
+val pinned: Vector[string] = []
+
+@test("every case of the yaml-test-suite passes but those pinned")
+wholeSuite()
+  val ids = caseIds()
+  val failures = Buffer[string]()
+  for id in ids
+    if !pinned.contains(id)
+      check(id) match
+        Some(why) -> failures.addOne(s"$id: $why")
+        None -> ()
+  println(
+    s"${ids.length - failures.length - pinned.length} of ${ids.length} cases pass; ${pinned.length} pinned"
+  )
+  for f in failures
+    println(f)
+  assertEq(ids.length, 402)
+  assertEq(failures.length, 0)
+
+@test("every prefix of every case's text parses or fails with an error, and never traps")
+everyPrefix()
+  var errors = 0
+  for id in caseIds()
+    val chars = fs.readText(s"$suiteDir/$id/in.yaml").ok.get.chars
+    var k = 0
+    while k <= chars.length
+      if yaml.events(chars.slice(0, k).mkString("")) is Err(_) then errors += 1
+      k += 1
+  assert(errors > 0)

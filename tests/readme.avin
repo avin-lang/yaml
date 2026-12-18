@@ -1,0 +1,18 @@
+module tests
+
+// The README's example, as written there.
+import dev.avinlang.yaml
+
+@test("the README's events example reads the stream and an error displays with its place")
+readmeEvents()
+  val shown = Buffer[string]()
+  yaml.events("a: [1, 2]") match
+    Ok(events) -> shown.addOne(s"${events.length} events")
+    Err(e) -> shown.addOne(s"$e")
+  yaml.events("a: [1, 2") match
+    Ok(events) -> shown.addOne(s"${events.length} events")
+    Err(e) -> shown.addOne(s"$e")
+  assertEq(
+    shown.toVector,
+    ["11 events", "the text ended inside a flow collection at line 1, column 9"],
+  )

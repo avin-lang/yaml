@@ -1,0 +1,61 @@
+module dev.avinlang.yaml
+
+// A place in YAML text: the character offset from the start, counted from 0, and the line and
+// column, both counted from 1, the column in characters. A line ends at a line feed, a carriage
+// return, or the pair of them.
+data Mark(offset: int, line: int, column: int)
+
+impl Display for Mark
+  display(out: Writer, spec: FormatSpec)
+    out.writeField(s"line $line, column $column", spec)
+
+// Why YAML text could not be read, and where.
+data YamlError(message: string, mark: Mark)
+
+impl YamlError
+  line -> int = mark.line
+  column -> int = mark.column
+
+// An error displays as its message and its place: `mapping values are not allowed here at line 3,
+// column 9`.
+impl Error for YamlError
+
+impl Display for YamlError
+  display(out: Writer, spec: FormatSpec)
+    out.writeField(s"$message at line ${mark.line}, column ${mark.column}", spec)
+
+// How a scalar is written in the text.
+data ScalarStyle
+  Plain
+  SingleQuoted
+  DoubleQuoted
+  Literal
+  Folded
+
+// How a sequence or a mapping is written: indented lines, or brackets and braces.
+data CollectionStyle
+  Block
+  Flow
+
+// A `%TAG` directive: the handle (`!`, `!!` or `!name!`) and the prefix it stands for.
+data TagDirective(handle: string, prefix: string)
+
+// What one event of a YAML stream says. A node's anchor is its name without the `&`; its tag is
+// resolved to the full tag, `tag:yaml.org,2002:str` for `!!str` and `!` for the non-specific `!`,
+// and is `None` where the node has no tag written.
+data EventKind
+  StreamStart
+  StreamEnd
+  // `explicit` is whether the document begins with `---`; `version` is its `%YAML` directive.
+  DocumentStart(explicit: bool, version: Option[string], tags: Vector[TagDirective])
+  // `explicit` is whether the document ends with `...`.
+  DocumentEnd(explicit: bool)
+  Alias(name: string)
+  Scalar(anchor: Option[string], tag: Option[string], value: string, style: ScalarStyle)
+  SequenceStart(anchor: Option[string], tag: Option[string], style: CollectionStyle)
+  SequenceEnd
+  MappingStart(anchor: Option[string], tag: Option[string], style: CollectionStyle)
+  MappingEnd
+
+// One event of a YAML stream, with the place in the text where what it stands for begins and ends.
+data Event(kind: EventKind, start: Mark, end: Mark)

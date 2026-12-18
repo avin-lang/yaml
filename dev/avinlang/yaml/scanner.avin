@@ -1,0 +1,844 @@
+module dev.avinlang.yaml
+
+// The character that stands for the end of the text when looking past it.
+private val endChar: char = '\u{0}'
+
+private isBreak(c: char) -> bool = c == '\n' || c == '\r'
+
+private isBlank(c: char) -> bool = c == ' ' || c == '\t'
+
+private isBlankOrBreak(c: char) -> bool = isBlank(c) || isBreak(c)
+
+private isFlowIndicator(c: char) -> bool = c == ',' || c == '[' || c == ']' || c == '{' || c == '}'
+
+private isHex(c: char) -> bool = c.isDigit || 'a' <= c <= 'f' || 'A' <= c <= 'F'
+
+private hexValue(
+    c: char
+) -> int = if c.isDigit then int(c) - int(
+  '0'
+) elif 'a' <= c <= 'f' then int(c) - int('a') + 10 else int(c) - int('A') + 10
+
+// A character of a tag handle's name, and of an anchor-free word: ns-word-char.
+private isWordChar(c: char) -> bool = c.isDigit || 'a' <= c <= 'z' || 'A' <= c <= 'Z' || c == '-'
+
+// A character that may appear in a URI, `%` escapes aside: ns-uri-char.
+private isUriChar(c: char) -> bool = isWordChar(c) || "#;/?:@&=+$,_.!~*'()[]".indexOf(c) >= 0
+
+// A printable character the text may hold: c-printable, with the byte-order mark.
+private isPrintable(c: char) -> bool
+  val i = int(c)
+  i == 0x9 || i == 0xa || i == 0xd || (0x20 <= i <= 0x7e) || i == 0x85 || (0xa0 <= i <= 0xd7ff) || (
+    0xe000 <= i <= 0xfffd
+  ) || (0x10000 <= i <= 0x10ffff)
+
+// Turns YAML text into tokens, one call of `next` at a time. Implicit keys are found by remembering
+// where each one could have begun and inserting the key token, and the block mapping's start where
+// one opens, once the `:` after it is seen; so a token is handed out only once no key can still be
+// inserted before it.
+private class Scanner(text: string)
+  private val cs: Array[char] = text.chars.toArray()
+  private val n: int = cs.length
+  private var pos = 0
+  private var line = 1
+  private var col = 0
+
+  private val tokens = Buffer[Token]()
+  private var tokensTaken = 0
+  private var streamStarted = false
+  private var streamEnded = false
+
+  // The block indentation in force, -1 outside any block collection, and those it interrupted.
+  private var indent = -1
+  private val indents = Buffer[int]()
+
+  private val simpleKeys = Buffer[SimpleKey]()
+  private var simpleKeyAllowed = false
+  private var flowLevel = 0
+  // For each open flow collection, outermost first, whether it is a sequence.
+  private val flowSequences = Buffer[bool]()
+  // Whether the last token was a quoted scalar or a flow collection's end, after which a `:` in a
+  // flow collection is a value indicator with nothing after it, as in `{"a":1}`.
+  private var jsonLikeLast = false
+  // Whether only white space has come before on this line, so a tab here is indentation.
+  private var leadingWhitespace = true
+  // Where the last block indicator (`-`, `?`, `:`) ended, -1 before the first.
+  private var indicatorEnd = -1
+
+  // The next token, or the first thing wrong with the text. After the stream's end token, `next`
+  // keeps returning it.
+  next() -> Result[Token, YamlError]
+    if streamEnded && tokens.isEmpty then return Ok(Token(StreamEndToken, mark(), mark()))
+    fillTokens()?
+    tokensTaken += 1
+    val t = tokens.remove(0)
+    if t.kind is StreamEndToken then streamEnded = true
+    Ok(t)
+
+  // The next token without taking it.
+  peek() -> Result[Token, YamlError]
+    if streamEnded && tokens.isEmpty then return Ok(Token(StreamEndToken, mark(), mark()))
+    fillTokens()?
+    Ok(tokens(0))
+
+  private mark() -> Mark = Mark(pos, line, col + 1)
+
+  // The text of the characters from `from` until `until`.
+  private textOf(from: int, until: int) -> string
+    val out = StringWriter()
+    var i = from
+    while i < until
+      out.writeChar(cs(i))
+      i += 1
+    out.text
+
+  private fault(message: string) -> YamlError = YamlError(message, mark())
+
+  private ch() -> char = if pos < n then cs(pos) else endChar
+
+  private at(k: int) -> char = if pos + k < n then cs(pos + k) else endChar
+
+  private atEnd(k: int) -> bool = pos + k >= n
+
+  private blankOrBreakOrEnd(k: int) -> bool = atEnd(k) || isBlankOrBreak(at(k))
+
+  // Steps over one character that is not a line break.
+  private advance()
+    pos += 1
+    col += 1
+
+  // Steps over the line break at `pos`, a CR LF pair as one.
+  private skipBreak()
+    if ch() == '\r' && at(1) == '\n' then pos += 2 else pos += 1
+    line += 1
+    col = 0
+
+  // The character at `pos`, or an error where it is one YAML text may not hold.
+  private printable() -> Result[char, YamlError]
+    val c = ch()
+    if isPrintable(c) then Ok(c) else Err(
+      fault(s"a character that may not appear in YAML text, U+${hexDigits(int(c))}")
+    )
+
+  // Steps over the rest of the line, a comment's text or a reserved directive's.
+  private skipToLineEnd() -> Result[unit, YamlError]
+    while !atEnd(0) && !isBreak(ch())
+      printable()?
+      advance()
+    Ok(())
+
+  // How many spaces begin the line `pos` is on: its indentation.
+  private spacesAtLineStart() -> int
+    var k = pos - col
+    while k < n && cs(k) == ' '
+      k += 1
+    k - (pos - col)
+
+  // Whether only blanks stand between the end of the last `-`, `?` or `:` indicator and `offset`,
+  // with a tab among them: a block collection may not be separated from its indicator by a tab.
+  private tabAfterIndicator(offset: int) -> bool
+    if indicatorEnd < 0 || indicatorEnd > offset then return false
+    var k = indicatorEnd
+    var tab = false
+    while k < offset
+      if cs(k) == '\t' then tab = true
+      elif cs(k) != ' ' then return false
+      k += 1
+    tab
+
+  // Steps over the line break at `pos` and writes it as a line feed.
+  private readBreak(out: StringWriter)
+    skipBreak()
+    out.writeChar('\n')
+
+  private isDocumentIndicator() -> bool
+    col == 0 && pos + 3 <= n && (
+      (cs(pos) == '-' && cs(pos + 1) == '-' && cs(pos + 2) == '-')
+        || (cs(pos) == '.' && cs(pos + 1) == '.' && cs(pos + 2) == '.')
+    ) && blankOrBreakOrEnd(3)
+
+  // Scans until the token at the front of the queue can no longer have a key inserted before it.
+  private fillTokens() -> Result[unit, YamlError]
+    while true
+      var needMore = tokens.isEmpty
+      if !needMore
+        staleSimpleKeys()?
+        for sk in simpleKeys
+          if sk.possible && sk.tokenNumber == tokensTaken then needMore = true
+      if !needMore then return Ok(())
+      fetchNextToken()?
+    Ok(())
+
+  private push(kind: TokenKind, start: Mark)
+    tokens.addOne(Token(kind, start, mark()))
+    leadingWhitespace = false
+    jsonLikeLast = false
+
+  private fetchNextToken() -> Result[unit, YamlError]
+    if !streamStarted
+      streamStarted = true
+      indent = -1
+      simpleKeyAllowed = true
+      simpleKeys.addOne(SimpleKey(false, false, 0, mark(), false))
+      if ch() == '\u{feff}' then advance()
+      tokens.addOne(Token(StreamStartToken, mark(), mark()))
+      return Ok(())
+    skipToNextToken()?
+    staleSimpleKeys()?
+    unrollIndent(col)
+    if atEnd(0) then return fetchStreamEnd()
+    val c = ch()
+    if !isPrintable(c) then return Err(
+      fault(s"a character that may not appear in YAML text, U+${hexDigits(int(c))}")
+    )
+    if col == 0
+      if c == '%' then return fetchDirective()
+      if isDocumentIndicator() then return fetchDocumentIndicator(c == '-')
+    if flowLevel > 0 && leadingWhitespace && spacesAtLineStart() <= indent
+      return Err(fault("a flow collection's line must be indented more than the block around it"))
+    val nc = at(1)
+    val nextBlank = blankOrBreakOrEnd(1)
+    c match
+      '[' -> fetchFlowCollectionStart(true)
+      '{' -> fetchFlowCollectionStart(false)
+      ']' -> fetchFlowCollectionEnd(true)
+      '}' -> fetchFlowCollectionEnd(false)
+      ',' -> fetchFlowEntry()
+      '*' -> fetchAnchor(true)
+      '&' -> fetchAnchor(false)
+      '!' -> fetchTag()
+      '\'' -> fetchFlowScalar(false)
+      '"' -> fetchFlowScalar(true)
+      '|' if flowLevel == 0 -> fetchBlockScalar(true)
+      '>' if flowLevel == 0 -> fetchBlockScalar(false)
+      '-' if nextBlank -> fetchBlockEntry()
+      '?' if nextBlank || (flowLevel > 0 && isFlowIndicator(nc)) -> fetchKey()
+      ':' if nextBlank || (flowLevel > 0 && (isFlowIndicator(nc) || jsonLikeLast)) -> fetchValue()
+      '-' if flowLevel > 0 && isFlowIndicator(nc) -> Err(
+        fault("'-' may not stand alone in a flow collection")
+      )
+      '#' -> Err(fault("a comment must be separated from what comes before it by white space"))
+      '%' | '@' | '`' -> Err(fault(s"'$c' may not begin a plain scalar"))
+      '|' | '>' -> Err(fault(s"'$c' may not begin a plain scalar in a flow collection"))
+      _ -> fetchPlainScalar()
+
+  // Steps over white space, line breaks and comments up to the next token.
+  private skipToNextToken() -> Result[unit, YamlError]
+    while true
+      val c = ch()
+      if c == ' '
+        advance()
+      elif c == '\t'
+        if flowLevel == 0 && leadingWhitespace && col < indent + 1 && simpleKeyAllowed
+          // A tab among a line's leading white space is not indentation; content after it is an
+          // error unless the line is otherwise empty.
+          while isBlank(ch())
+            advance()
+          if !(atEnd(0) || isBreak(ch()) || ch() == '#')
+            return Err(fault("a tab may not be used as indentation"))
+        else
+          advance()
+      elif isBreak(c)
+        skipBreak()
+        leadingWhitespace = true
+        if flowLevel == 0 then simpleKeyAllowed = true
+      elif c == '#'
+        if pos > 0 && !isBlankOrBreak(cs(pos - 1))
+          return Ok(())
+        skipToLineEnd()?
+      elif c == '\u{feff}' && col == 0
+        advance()
+      else
+        return Ok(())
+    Ok(())
+
+  // Drops the possible implicit keys that can no longer be keys: one on an earlier line, or more
+  // than 1024 characters back. Dropping one that must be a key is an error. A key of a flow mapping
+  // is not an implicit key in this sense: it may run over lines, and its `:` may come on a later one.
+  private staleSimpleKeys() -> Result[unit, YamlError]
+    var level = 0
+    for sk in simpleKeys
+      val restricted = level == 0 || flowSequences(level - 1)
+      if restricted && sk.possible && (sk.mark.line < line || sk.mark.offset + 1024 < pos)
+        if sk.required then return Err(
+          YamlError("could not find the ':' of an implicit key", sk.mark)
+        )
+        sk.possible = false
+        if level > 0 then sk.multiline = true
+      level += 1
+    Ok(())
+
+  private saveSimpleKey() -> Result[unit, YamlError]
+    if simpleKeyAllowed
+      val required = flowLevel == 0 && indent == col
+      removeSimpleKey()?
+      val sk = simpleKeys.last
+      sk.possible = true
+      sk.required = required
+      sk.tokenNumber = tokensTaken + tokens.length
+      sk.mark = mark()
+      sk.multiline = false
+    Ok(())
+
+  private removeSimpleKey() -> Result[unit, YamlError]
+    val sk = simpleKeys.last
+    if sk.possible && sk.required then return Err(
+      YamlError("could not find the ':' of an implicit key", sk.mark)
+    )
+    sk.possible = false
+    sk.multiline = false
+    Ok(())
+
+  // Opens a block collection at column `column` when it is deeper than the indentation in force,
+  // inserting its start token before the token numbered `number`, or adding it at the end.
+  private rollIndent(
+      column: int,
+      number: Option[int],
+      kind: TokenKind,
+      start: Mark,
+  ) -> Result[unit, YamlError]
+    if flowLevel > 0 then return Ok(())
+    if indent < column
+      if tabAfterIndicator(start.offset) then return Err(
+        YamlError("a tab may not separate an indicator from the block collection after it", start)
+      )
+      indents.addOne(indent)
+      indent = column
+      val t = Token(kind, start, start)
+      number match
+        Some(k) -> tokens.insert(k - tokensTaken, t)
+        None -> tokens.addOne(t)
+    Ok(())
+
+  // Closes every block collection deeper than `column`.
+  private unrollIndent(column: int)
+    if flowLevel > 0 then return
+    while indent > column
+      tokens.addOne(Token(BlockEndToken, mark(), mark()))
+      indent = indents.remove(indents.length - 1)
+
+  private fetchStreamEnd() -> Result[unit, YamlError]
+    if flowLevel > 0 then return Err(fault("the text ended inside a flow collection"))
+    unrollIndent(-1)
+    removeSimpleKey()?
+    simpleKeyAllowed = false
+    tokens.addOne(Token(StreamEndToken, mark(), mark()))
+    Ok(())
+
+  private fetchDirective() -> Result[unit, YamlError]
+    unrollIndent(-1)
+    removeSimpleKey()?
+    simpleKeyAllowed = false
+    val start = mark()
+    advance()
+    val nameStart = pos
+    while !blankOrBreakOrEnd(0)
+      advance()
+    val name = textOf(nameStart, pos)
+    if name.isEmpty then return Err(fault("a directive must have a name"))
+    var kind: Option[TokenKind] = None
+    if name == "YAML"
+      skipBlanks(true)?
+      val versionStart = pos
+      while ch().isDigit
+        advance()
+      if pos == versionStart || ch() != '.' then return Err(
+        fault("a %YAML directive's version must be two numbers joined by '.'")
+      )
+      advance()
+      val minorStart = pos
+      while ch().isDigit
+        advance()
+      if pos == minorStart then return Err(
+        fault("a %YAML directive's version must be two numbers joined by '.'")
+      )
+      kind = Some(VersionDirectiveToken(textOf(versionStart, pos)))
+    elif name == "TAG"
+      skipBlanks(true)?
+      val handle = scanTagHandle(true)?
+      skipBlanks(true)?
+      val prefixStart = pos
+      if ch() == '!' then advance()
+      val rest = scanUri(true)?
+      if pos == prefixStart then return Err(fault("a %TAG directive must give a prefix"))
+      kind = Some(TagDirectiveToken(handle, if cs(prefixStart) == '!' then "!" + rest else rest))
+    else
+      // A reserved directive is passed over.
+      return skipToLineEnd()
+    endOfLine("a directive")?
+    push(kind.get, start)
+    Ok(())
+
+  // Steps over blanks, at least one where `required` says so.
+  private skipBlanks(required: bool) -> Result[unit, YamlError]
+    if required && !isBlank(ch()) then return Err(fault("expected white space"))
+    while isBlank(ch())
+      advance()
+    Ok(())
+
+  // Steps over blanks and a comment to the end of the line, which must come next after `what`.
+  private endOfLine(what: string) -> Result[unit, YamlError]
+    while isBlank(ch())
+      advance()
+    if ch() == '#'
+      if !isBlankOrBreak(cs(pos - 1)) then return Err(
+        fault("a comment must be separated from what comes before it by white space")
+      )
+      skipToLineEnd()?
+    if !atEnd(0) && !isBreak(ch()) then return Err(
+      fault(s"nothing but a comment may follow $what on its line")
+    )
+    Ok(())
+
+  private fetchDocumentIndicator(isStart: bool) -> Result[unit, YamlError]
+    unrollIndent(-1)
+    removeSimpleKey()?
+    simpleKeyAllowed = false
+    val start = mark()
+    advance()
+    advance()
+    advance()
+    if isStart
+      push(DocumentStartToken, start)
+    else
+      push(DocumentEndToken, start)
+      endOfLine("a document end marker")?
+    Ok(())
+
+  private fetchFlowCollectionStart(sequence: bool) -> Result[unit, YamlError]
+    saveSimpleKey()?
+    simpleKeys.addOne(SimpleKey(false, false, 0, mark(), false))
+    flowLevel += 1
+    flowSequences.addOne(sequence)
+    simpleKeyAllowed = true
+    val start = mark()
+    advance()
+    push(if sequence then FlowSequenceStartToken else FlowMappingStartToken, start)
+    Ok(())
+
+  private fetchFlowCollectionEnd(sequence: bool) -> Result[unit, YamlError]
+    if flowLevel == 0 then return Err(fault(s"'${ch()}' with no flow collection to close"))
+    removeSimpleKey()?
+    simpleKeys.remove(simpleKeys.length - 1)
+    flowLevel -= 1
+    flowSequences.remove(flowSequences.length - 1)
+    simpleKeyAllowed = false
+    val start = mark()
+    advance()
+    push(if sequence then FlowSequenceEndToken else FlowMappingEndToken, start)
+    jsonLikeLast = true
+    Ok(())
+
+  private fetchFlowEntry() -> Result[unit, YamlError]
+    if flowLevel == 0 then return Err(fault("',' outside a flow collection"))
+    removeSimpleKey()?
+    simpleKeyAllowed = true
+    val start = mark()
+    advance()
+    push(FlowEntryToken, start)
+    Ok(())
+
+  private fetchBlockEntry() -> Result[unit, YamlError]
+    if flowLevel > 0 then return Err(
+      fault("a block sequence entry may not appear in a flow collection")
+    )
+    if !simpleKeyAllowed then return Err(fault("a block sequence entry is not allowed here"))
+    rollIndent(col, None, BlockSequenceStartToken, mark())?
+    removeSimpleKey()?
+    simpleKeyAllowed = true
+    pushBlockIndicator(BlockEntryToken)
+    Ok(())
+
+  private fetchKey() -> Result[unit, YamlError]
+    if flowLevel == 0
+      if !simpleKeyAllowed then return Err(fault("a mapping key is not allowed here"))
+      rollIndent(col, None, BlockMappingStartToken, mark())?
+    removeSimpleKey()?
+    simpleKeyAllowed = flowLevel == 0
+    pushBlockIndicator(KeyToken)
+    Ok(())
+
+  private fetchValue() -> Result[unit, YamlError]
+    val sk = simpleKeys.last
+    if sk.possible
+      tokens.insert(sk.tokenNumber - tokensTaken, Token(KeyToken, sk.mark, sk.mark))
+      rollIndent(sk.mark.column - 1, Some(sk.tokenNumber), BlockMappingStartToken, sk.mark)?
+      sk.possible = false
+      simpleKeyAllowed = false
+    else
+      if sk.multiline then return Err(
+        YamlError("an implicit key must be on a single line", sk.mark)
+      )
+      if flowLevel == 0
+        if !simpleKeyAllowed then return Err(fault("a mapping value is not allowed here"))
+        rollIndent(col, None, BlockMappingStartToken, mark())?
+      simpleKeyAllowed = flowLevel == 0
+    pushBlockIndicator(ValueToken)
+    Ok(())
+
+  // Takes the one-character indicator `-`, `?` or `:` at `pos` as `kind`. In a block collection
+  // what follows it on the line is laid out as if the line began there.
+  private pushBlockIndicator(kind: TokenKind)
+    val start = mark()
+    advance()
+    push(kind, start)
+    if flowLevel == 0
+      leadingWhitespace = true
+      indicatorEnd = pos
+
+  private fetchAnchor(alias: bool) -> Result[unit, YamlError]
+    saveSimpleKey()?
+    simpleKeyAllowed = false
+    val start = mark()
+    advance()
+    val nameStart = pos
+    while !atEnd(0) && !isBlankOrBreak(ch()) && !isFlowIndicator(ch())
+      advance()
+    if pos == nameStart then return Err(
+      fault(if alias then "an alias must have a name" else "an anchor must have a name")
+    )
+    val name = textOf(nameStart, pos)
+    push(if alias then AliasToken(name) else AnchorToken(name), start)
+    Ok(())
+
+  private fetchTag() -> Result[unit, YamlError]
+    saveSimpleKey()?
+    simpleKeyAllowed = false
+    val start = mark()
+    var handle = ""
+    var suffix = ""
+    if at(1) == '<'
+      advance()
+      advance()
+      suffix = scanUri(true)?
+      if ch() != '>' then return Err(fault("a verbatim tag must end with '>'"))
+      if suffix.isEmpty then return Err(fault("a verbatim tag may not be empty"))
+      advance()
+    else
+      handle = scanTagHandle(false)?
+      if handle.byteLength >= 2 && handle.endsWith("!")
+        suffix = scanUri(false)?
+        if suffix.isEmpty then return Err(fault("a tag must have a suffix after its handle"))
+      else
+        suffix = handle.sliceFrom(1) + scanUri(false)?
+        handle = "!"
+        if suffix.isEmpty
+          handle = ""
+          suffix = "!"
+    if !blankOrBreakOrEnd(0) && !(flowLevel > 0 && isFlowIndicator(ch()))
+      return Err(fault("a tag must be followed by white space"))
+    push(TagToken(handle, suffix), start)
+    Ok(())
+
+  // A tag handle: `!`, `!!`, or `!name!`. Outside a directive, `!name` without the closing `!` is
+  // read too, and is the start of a primary handle's suffix.
+  private scanTagHandle(directive: bool) -> Result[string, YamlError]
+    if ch() != '!' then return Err(fault("a tag handle must begin with '!'"))
+    val start = pos
+    advance()
+    while isWordChar(ch())
+      advance()
+    if ch() == '!'
+      advance()
+    elif directive && pos - start > 1
+      return Err(fault("a named tag handle must end with '!'"))
+    Ok(textOf(start, pos))
+
+  // The URI characters from `pos` with their `%` escapes decoded. A verbatim tag takes every URI
+  // character; a shorthand tag's suffix stops at a flow indicator and may not hold a `!`.
+  private scanUri(verbatim: bool) -> Result[string, YamlError]
+    val out = StringWriter()
+    val pending = Buffer[byte]()
+    while true
+      val c = ch()
+      if c == '%'
+        if !(isHex(at(1)) && isHex(at(2))) then return Err(
+          fault("a '%' in a tag must be followed by two hexadecimal digits")
+        )
+        pending.addOne(byte(hexValue(at(1)) * 16 + hexValue(at(2))))
+        advance()
+        advance()
+        advance()
+      elif isUriChar(c) && (verbatim || (!isFlowIndicator(c) && c != '!'))
+        flushBytes(pending, out)?
+        out.writeChar(c)
+        advance()
+      else
+        flushBytes(pending, out)?
+        return Ok(out.text)
+    Ok(out.text)
+
+  private flushBytes(pending: Buffer[byte], out: StringWriter) -> Result[unit, YamlError]
+    if pending.nonEmpty
+      string.fromUtf8(pending.toArray()) match
+        Ok(s) -> out.write(s)
+        Err(_) -> return Err(fault("the '%' escapes of a tag are not UTF-8"))
+      pending.clear()
+    Ok(())
+
+  private fetchBlockScalar(literal: bool) -> Result[unit, YamlError]
+    removeSimpleKey()?
+    simpleKeyAllowed = true
+    val start = mark()
+    val value = scanBlockScalar(literal)?
+    push(ScalarToken(value, if literal then Literal else Folded), start)
+    Ok(())
+
+  private scanBlockScalar(literal: bool) -> Result[string, YamlError]
+    advance()
+    // 0 strips the final line break, 1 keeps it alone, 2 keeps every trailing one.
+    var chomping = 1
+    var increment = 0
+    var k = 0
+    while k < 2
+      val c = ch()
+      if (c == '+' || c == '-') && chomping == 1
+        chomping = if c == '+' then 2 else 0
+        advance()
+      elif c.isDigit && increment == 0
+        if c == '0' then return Err(fault("a block scalar's indentation indicator must be 1 to 9"))
+        increment = int(c) - int('0')
+        advance()
+      k += 1
+    if !blankOrBreakOrEnd(0) && ch() != '#' then return Err(
+      fault("unexpected character in a block scalar's header")
+    )
+    endOfLine("a block scalar's header")?
+    if !atEnd(0) then skipBreak()
+    val minIndent = if indent >= 0 then indent + 1 else 0
+    var blockIndent = if increment > 0 then (if indent >= 0 then indent else 0) + increment else -1
+    val out = StringWriter()
+    val breaks = StringWriter()
+    var leadingBreak = ""
+    var leadingBlank = false
+    var first = true
+    var blankLineIndent = 0
+    while true
+      // The empty lines before the next content line.
+      while true
+        while ch() == ' ' && (blockIndent < 0 || col < blockIndent)
+          advance()
+        if blockIndent < 0 && col > blankLineIndent && isBreak(ch()) then blankLineIndent = col
+        if ch() == '\t' && col < (if blockIndent < 0 then minIndent else blockIndent)
+          return Err(fault("a tab may not be used as indentation"))
+        if atEnd(0) && col > 0 && (blockIndent < 0 || col <= blockIndent)
+          // A last line of nothing but spaces is an empty line, its end the end of the text.
+          breaks.writeChar('\n')
+          break
+        if !isBreak(ch()) then break
+        readBreak(breaks)
+      if blockIndent < 0
+        blockIndent = if col > minIndent then col else minIndent
+        if atEnd(0) && col == 0 && blankLineIndent > blockIndent then blockIndent = blankLineIndent
+        if blankLineIndent > blockIndent then return Err(
+          fault("a block scalar's leading empty line has more spaces than its first content line")
+        )
+      if col != blockIndent || atEnd(0) || isDocumentIndicator() then break
+      val trailingBlank = isBlank(ch())
+      if !first
+        if !literal && leadingBreak == "\n" && !leadingBlank && !trailingBlank
+          if breaks.text.isEmpty then out.writeChar(' ')
+        else
+          out.write(leadingBreak)
+      out.write(breaks.text)
+      breaks.clear()
+      leadingBlank = trailingBlank
+      first = false
+      while !atEnd(0) && !isBreak(ch())
+        out.writeChar(printable()?)
+        advance()
+      // The end of the text ends the last content line as a line break would.
+      leadingBreak = "\n"
+      if atEnd(0) then break
+      skipBreak()
+    if chomping >= 1 then out.write(leadingBreak)
+    if chomping == 2 then out.write(breaks.text)
+    Ok(out.text)
+
+  private fetchFlowScalar(double: bool) -> Result[unit, YamlError]
+    saveSimpleKey()?
+    simpleKeyAllowed = false
+    val start = mark()
+    val value = scanFlowScalar(double)?
+    push(ScalarToken(value, if double then DoubleQuoted else SingleQuoted), start)
+    jsonLikeLast = true
+    Ok(())
+
+  private scanFlowScalar(double: bool) -> Result[string, YamlError]
+    advance()
+    val out = StringWriter()
+    while true
+      if isDocumentIndicator() then return Err(fault("a document marker inside a quoted scalar"))
+      if atEnd(0) then return Err(fault("the text ended inside a quoted scalar"))
+      var leadingBlanks = false
+      while !atEnd(0) && !isBlankOrBreak(ch())
+        val c = ch()
+        if !double && c == '\''
+          if at(1) == '\''
+            out.writeChar('\'')
+            advance()
+            advance()
+          else
+            break
+        elif double && c == '"'
+          break
+        elif double && c == '\\' && isBreak(at(1))
+          advance()
+          skipBreak()
+          leadingBlanks = true
+          break
+        elif double && c == '\\'
+          scanEscape(out)?
+        else
+          out.writeChar(printable()?)
+          advance()
+      if ch() == (if double then '"' else '\'') && !leadingBlanks then break
+      // White space and line breaks between the parts of the scalar.
+      val spaces = StringWriter()
+      val trailing = StringWriter()
+      var folded = false
+      while isBlankOrBreak(ch())
+        if isBlank(ch())
+          if !leadingBlanks then spaces.writeChar(ch())
+          advance()
+        else
+          if !leadingBlanks
+            spaces.clear()
+            leadingBlanks = true
+            folded = true
+            skipBreak()
+          else
+            readBreak(trailing)
+          if isDocumentIndicator() then return Err(
+            fault("a document marker inside a quoted scalar")
+          )
+          while ch() == ' '
+            advance()
+          if col <= indent && !atEnd(0) && !isBreak(ch())
+            // Content on this line must come after more spaces than the block's indentation; a tab
+            // in their place is not indentation.
+            var k = 0
+            while isBlank(at(k))
+              k += 1
+            if !(atEnd(k) || isBreak(at(k)))
+              return Err(
+                fault("a quoted scalar's line must be indented more than the block around it")
+              )
+      if leadingBlanks
+        if folded && trailing.text.isEmpty then out.writeChar(' ') else out.write(trailing.text)
+      else
+        out.write(spaces.text)
+    advance()
+    Ok(out.text)
+
+  // Reads the escape at `pos` in a double-quoted scalar.
+  private scanEscape(out: StringWriter) -> Result[unit, YamlError]
+    val e = at(1)
+    var digits = 0
+    e match
+      '0' -> out.writeChar('\u{0}')
+      'a' -> out.writeChar('\u{7}')
+      'b' -> out.writeChar('\u{8}')
+      't' | '\t' -> out.writeChar('\t')
+      'n' -> out.writeChar('\n')
+      'v' -> out.writeChar('\u{b}')
+      'f' -> out.writeChar('\u{c}')
+      'r' -> out.writeChar('\r')
+      'e' -> out.writeChar('\u{1b}')
+      ' ' -> out.writeChar(' ')
+      '"' -> out.writeChar('"')
+      '/' -> out.writeChar('/')
+      '\\' -> out.writeChar('\\')
+      'N' -> out.writeChar('\u{85}')
+      '_' -> out.writeChar('\u{a0}')
+      'L' -> out.writeChar('\u{2028}')
+      'P' -> out.writeChar('\u{2029}')
+      'x' -> digits = 2
+      'u' -> digits = 4
+      'U' -> digits = 8
+      _ -> return Err(fault(s"'\\$e' is not an escape"))
+    advance()
+    advance()
+    if digits > 0
+      var code = 0
+      var i = 0
+      while i < digits
+        if !isHex(ch()) then return Err(fault(s"an escape needs $digits hexadecimal digits"))
+        code = code * 16 + hexValue(ch())
+        advance()
+        i += 1
+      if code > 0x10ffff || (0xd800 <= code <= 0xdfff) then return Err(
+        fault("an escape names no character")
+      )
+      out.writeChar(char(code))
+    Ok(())
+
+  private fetchPlainScalar() -> Result[unit, YamlError]
+    saveSimpleKey()?
+    simpleKeyAllowed = false
+    val start = mark()
+    val out = StringWriter()
+    val minIndent = indent + 1
+    var end = mark()
+    var leadingBlanks = false
+    val spaces = StringWriter()
+    val trailing = StringWriter()
+    var folded = false
+    while true
+      if isDocumentIndicator() then break
+      if ch() == '#' then break
+      while !atEnd(0) && !isBlankOrBreak(ch())
+        val c = ch()
+        if c == ':' && (
+          blankOrBreakOrEnd(1) || (flowLevel > 0 && isFlowIndicator(at(1)))
+        ) then break
+        if flowLevel > 0 && isFlowIndicator(c) then break
+        if leadingBlanks
+          if folded && trailing.text.isEmpty then out.writeChar(' ') else out.write(trailing.text)
+          trailing.clear()
+          leadingBlanks = false
+          folded = false
+        else
+          out.write(spaces.text)
+        spaces.clear()
+        out.writeChar(printable()?)
+        advance()
+        end = mark()
+      if !isBlankOrBreak(ch()) then break
+      while isBlankOrBreak(ch())
+        if isBlank(ch())
+          if leadingBlanks && col < minIndent && ch() == '\t' && flowLevel == 0
+            // A tab in the indentation of a continuation line: only allowed where the line is empty.
+            var k = 0
+            while isBlank(at(k))
+              k += 1
+            if !(atEnd(k) || isBreak(at(k)) || at(k) == '#') then return Err(
+              fault("a tab may not be used as indentation")
+            )
+          if !leadingBlanks then spaces.writeChar(ch())
+          advance()
+        else
+          if !leadingBlanks
+            spaces.clear()
+            leadingBlanks = true
+            folded = true
+            skipBreak()
+          else
+            readBreak(trailing)
+          leadingWhitespace = true
+      if flowLevel == 0 && col < minIndent then break
+    if leadingBlanks then simpleKeyAllowed = true
+    tokens.addOne(Token(ScalarToken(out.text, Plain), start, end))
+    if !leadingBlanks then leadingWhitespace = false
+    jsonLikeLast = false
+    Ok(())
+
+private hexDigits(i: int) -> string
+  val digits = "0123456789ABCDEF"
+  val out = StringWriter()
+  var shift = 12
+  if i > 0xffff then shift = 20
+  while shift >= 0
+    out.writeChar(digits.charAt((i >> shift) & 0xf))
+    shift -= 4
+  out.text

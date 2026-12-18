@@ -1,0 +1,446 @@
+module dev.avinlang.yaml
+
+// Where the parser stands in the stream's grammar.
+private data ParseState
+  StreamStartState
+  ImplicitDocumentStartState
+  DocumentStartState
+  DocumentContentState
+  DocumentEndState
+  BlockNodeState
+  BlockSequenceFirstEntryState
+  BlockSequenceEntryState
+  IndentlessSequenceEntryState
+  BlockMappingFirstKeyState
+  BlockMappingKeyState
+  BlockMappingValueState
+  FlowSequenceFirstEntryState
+  FlowSequenceEntryState
+  FlowSequenceEntryMappingKeyState
+  FlowSequenceEntryMappingValueState
+  FlowSequenceEntryMappingEndState
+  FlowMappingFirstKeyState
+  FlowMappingKeyState
+  FlowMappingValueState
+  FlowMappingEmptyValueState
+  EndState
+
+// The events of the YAML stream `text`, or the first thing wrong with it.
+events(text: string) -> Result[Vector[Event], YamlError]
+  val parser = Parser(text)
+  val out = Buffer[Event]()
+  while true
+    parser.next()? match
+      Some(e) -> out.addOne(e)
+      None -> return Ok(out.toVector)
+  Ok(out.toVector)
+
+// The events of the YAML stream `text` as a lazy list, each read from the text only when the list
+// is walked that far. An error is the list's last element.
+lazyEvents(text: string) -> LazyList[Result[Event, YamlError]] = LazyList.unfold(Some(Parser(text)), (state: Option[Parser]) -> state match
+  None -> None
+  Some(p) -> p.next() match
+    Ok(Some(e)) -> Some((Ok(e), Some(p)))
+    Ok(None) -> None
+    Err(e) -> Some((Err(e), None))
+)
+
+// Reads the events of a YAML stream, one call of `next` at a time.
+class Parser(text: string)
+  private val scanner = Scanner(text)
+  private var state: ParseState = StreamStartState
+  private val states = Buffer[ParseState]()
+  private var tagDirectives = Buffer[TagDirective]()
+  private var version: Option[string] = None
+  // Whether the document just ended with `...`, which lets a bare document or directives follow.
+  private var endedExplicitly = true
+  private var failed: Option[YamlError] = None
+
+  // The next event, `None` after the stream's end, or the first thing wrong with the text, which
+  // every later call returns too.
+  next() -> Result[Option[Event], YamlError]
+    failed match
+      Some(e) -> return Err(e)
+      None -> ()
+    if state is EndState then return Ok(None)
+    step() match
+      Ok(e) -> Ok(Some(e))
+      Err(e) ->
+        failed = Some(e)
+        Err(e)
+
+  private peek() -> Result[Token, YamlError] = scanner.peek()
+
+  private skip() -> Result[unit, YamlError]
+    scanner.next()?
+    Ok(())
+
+  private pop()
+    state = states.remove(states.length - 1)
+
+  private step() -> Result[Event, YamlError] = state match
+    StreamStartState -> streamStart()
+    ImplicitDocumentStartState -> documentStart(true)
+    DocumentStartState -> documentStart(false)
+    DocumentContentState -> documentContent()
+    DocumentEndState -> documentEnd()
+    BlockNodeState -> node(true, false)
+    BlockSequenceFirstEntryState -> blockSequenceEntry(true)
+    BlockSequenceEntryState -> blockSequenceEntry(false)
+    IndentlessSequenceEntryState -> indentlessSequenceEntry()
+    BlockMappingFirstKeyState -> blockMappingKey(true)
+    BlockMappingKeyState -> blockMappingKey(false)
+    BlockMappingValueState -> blockMappingValue()
+    FlowSequenceFirstEntryState -> flowSequenceEntry(true)
+    FlowSequenceEntryState -> flowSequenceEntry(false)
+    FlowSequenceEntryMappingKeyState -> flowSequenceEntryMappingKey()
+    FlowSequenceEntryMappingValueState -> flowSequenceEntryMappingValue()
+    FlowSequenceEntryMappingEndState -> flowSequenceEntryMappingEnd()
+    FlowMappingFirstKeyState -> flowMappingKey(true)
+    FlowMappingKeyState -> flowMappingKey(false)
+    FlowMappingValueState -> flowMappingValue(false)
+    FlowMappingEmptyValueState -> flowMappingValue(true)
+    EndState -> Err(YamlError("no events after the stream's end", Mark(0, 1, 1)))
+
+  private streamStart() -> Result[Event, YamlError]
+    val t = scanner.next()?
+    state = ImplicitDocumentStartState
+    Ok(Event(StreamStart, t.start, t.end))
+
+  private documentStart(implicit: bool) -> Result[Event, YamlError]
+    var t = peek()?
+    while t.kind is DocumentEndToken
+      skip()?
+      endedExplicitly = true
+      t = peek()?
+    t.kind match
+      StreamEndToken ->
+        skip()?
+        state = EndState
+        Ok(Event(StreamEnd, t.start, t.end))
+      VersionDirectiveToken(_) | TagDirectiveToken(_, _) | DocumentStartToken -> explicitDocument()
+      _ ->
+        if !implicit && !endedExplicitly then return Err(
+          YamlError("expected '---' before another document", t.start)
+        )
+        directivesDefault()
+        states.addOne(DocumentEndState)
+        state = BlockNodeState
+        Ok(Event(DocumentStart(false, None, Vector.empty[TagDirective]()), t.start, t.start))
+
+  private explicitDocument() -> Result[Event, YamlError]
+    var t = peek()?
+    val start = t.start
+    if !endedExplicitly && !(t.kind is DocumentStartToken)
+      return Err(YamlError("a directive must follow a document that ends with '...'", t.start))
+    version = None
+    tagDirectives = Buffer[TagDirective]()
+    while true
+      t = peek()?
+      t.kind match
+        VersionDirectiveToken(v) ->
+          if version.isDefined then return Err(
+            YamlError("a document may have only one %YAML directive", t.start)
+          )
+          if !v.startsWith("1.") then return Err(
+            YamlError(s"YAML version $v is not supported", t.start)
+          )
+          version = Some(v)
+          skip()?
+        TagDirectiveToken(h, p) ->
+          if tagDirectives.exists(d -> d.handle == h) then return Err(
+            YamlError(s"the tag handle $h is declared twice", t.start)
+          )
+          tagDirectives.addOne(TagDirective(h, p))
+          skip()?
+        _ -> break
+    val declared = tagDirectives.toVector
+    if !(t.kind is DocumentStartToken) then return Err(
+      YamlError("expected '---' after the directives", t.start)
+    )
+    skip()?
+    states.addOne(DocumentEndState)
+    state = DocumentContentState
+    Ok(Event(DocumentStart(true, version, declared), start, t.end))
+
+  // The directives of a document that has none of its own.
+  private directivesDefault()
+    version = None
+    tagDirectives = Buffer[TagDirective]()
+
+  private documentContent() -> Result[Event, YamlError]
+    val t = peek()?
+    t.kind match
+      VersionDirectiveToken(_) | TagDirectiveToken(
+        _,
+        _,
+      ) | DocumentStartToken | DocumentEndToken | StreamEndToken ->
+        pop()
+        Ok(emptyScalar(t.start))
+      _ -> node(true, false)
+
+  private documentEnd() -> Result[Event, YamlError]
+    val t = peek()?
+    state = DocumentStartState
+    t.kind match
+      DocumentEndToken ->
+        skip()?
+        endedExplicitly = true
+        Ok(Event(DocumentEnd(true), t.start, t.end))
+      DocumentStartToken | StreamEndToken ->
+        endedExplicitly = false
+        Ok(Event(DocumentEnd(false), t.start, t.start))
+      VersionDirectiveToken(_) | TagDirectiveToken(_, _) ->
+        Err(YamlError("a directive must follow a document that ends with '...'", t.start))
+      _ -> Err(YamlError("expected the document to end", t.start))
+
+  private emptyScalar(at: Mark) -> Event = Event(Scalar(None, None, "", Plain), at, at)
+
+  // The full tag a tag token stands for, by the document's `%TAG` directives.
+  private resolveTag(handle: string, suffix: string, at: Mark) -> Result[string, YamlError]
+    if handle.isEmpty then return Ok(suffix)
+    for d in tagDirectives
+      if d.handle == handle then return Ok(d.prefix + suffix)
+    if handle == "!" then return Ok("!" + suffix)
+    if handle == "!!" then return Ok("tag:yaml.org,2002:" + suffix)
+    Err(YamlError(s"the tag handle $handle is not declared", at))
+
+  // A node: an alias, or a scalar or collection with its anchor and tag.
+  private node(block: bool, indentlessSequence: bool) -> Result[Event, YamlError]
+    var t = peek()?
+    t.kind match
+      AliasToken(name) ->
+        pop()
+        skip()?
+        return Ok(Event(Alias(name), t.start, t.end))
+      _ -> ()
+    val start = t.start
+    var anchor: Option[string] = None
+    var tag: Option[string] = None
+    var k = 0
+    while k < 2
+      t.kind match
+        AnchorToken(name) if anchor.isEmpty ->
+          anchor = Some(name)
+          skip()?
+          t = peek()?
+        TagToken(h, s) if tag.isEmpty ->
+          tag = Some(resolveTag(h, s, t.start)?)
+          skip()?
+          t = peek()?
+        _ -> ()
+      k += 1
+    t.kind match
+      AnchorToken(_) -> return Err(YamlError("a node may have only one anchor", t.start))
+      TagToken(_, _) -> return Err(YamlError("a node may have only one tag", t.start))
+      _ -> ()
+    t.kind match
+      BlockEntryToken if indentlessSequence ->
+        state = IndentlessSequenceEntryState
+        Ok(Event(SequenceStart(anchor, tag, Block), start, t.end))
+      ScalarToken(value, style) ->
+        pop()
+        skip()?
+        Ok(Event(Scalar(anchor, tag, value, style), start, t.end))
+      FlowSequenceStartToken ->
+        state = FlowSequenceFirstEntryState
+        Ok(Event(SequenceStart(anchor, tag, Flow), start, t.end))
+      FlowMappingStartToken ->
+        state = FlowMappingFirstKeyState
+        Ok(Event(MappingStart(anchor, tag, Flow), start, t.end))
+      BlockSequenceStartToken if block ->
+        state = BlockSequenceFirstEntryState
+        Ok(Event(SequenceStart(anchor, tag, Block), start, t.end))
+      BlockMappingStartToken if block ->
+        state = BlockMappingFirstKeyState
+        Ok(Event(MappingStart(anchor, tag, Block), start, t.end))
+      AliasToken(_) -> Err(YamlError("an alias may not have an anchor or a tag", t.start))
+      _ ->
+        if anchor.isDefined || tag.isDefined
+          pop()
+          Ok(Event(Scalar(anchor, tag, "", Plain), start, t.start))
+        else
+          Err(YamlError("expected a node", t.start))
+
+  private blockSequenceEntry(first: bool) -> Result[Event, YamlError]
+    if first then skip()?
+    val t = peek()?
+    t.kind match
+      BlockEntryToken ->
+        skip()?
+        val after = peek()?
+        after.kind match
+          BlockEntryToken | BlockEndToken ->
+            state = BlockSequenceEntryState
+            Ok(emptyScalar(after.start))
+          _ ->
+            states.addOne(BlockSequenceEntryState)
+            node(true, false)
+      BlockEndToken ->
+        pop()
+        skip()?
+        Ok(Event(SequenceEnd, t.start, t.end))
+      _ -> Err(YamlError("expected a '-' entry of the block sequence", t.start))
+
+  private indentlessSequenceEntry() -> Result[Event, YamlError]
+    val t = peek()?
+    t.kind match
+      BlockEntryToken ->
+        skip()?
+        val after = peek()?
+        after.kind match
+          BlockEntryToken | KeyToken | ValueToken | BlockEndToken ->
+            state = IndentlessSequenceEntryState
+            Ok(emptyScalar(after.start))
+          _ ->
+            states.addOne(IndentlessSequenceEntryState)
+            node(true, false)
+      _ ->
+        pop()
+        Ok(Event(SequenceEnd, t.start, t.start))
+
+  private blockMappingKey(first: bool) -> Result[Event, YamlError]
+    if first then skip()?
+    val t = peek()?
+    t.kind match
+      KeyToken ->
+        skip()?
+        val after = peek()?
+        after.kind match
+          KeyToken | ValueToken | BlockEndToken ->
+            state = BlockMappingValueState
+            Ok(emptyScalar(after.start))
+          _ ->
+            states.addOne(BlockMappingValueState)
+            node(true, true)
+      ValueToken ->
+        state = BlockMappingValueState
+        Ok(emptyScalar(t.start))
+      BlockEndToken ->
+        pop()
+        skip()?
+        Ok(Event(MappingEnd, t.start, t.end))
+      _ -> Err(YamlError("expected a key of the block mapping", t.start))
+
+  private blockMappingValue() -> Result[Event, YamlError]
+    val t = peek()?
+    t.kind match
+      ValueToken ->
+        skip()?
+        val after = peek()?
+        after.kind match
+          KeyToken | ValueToken | BlockEndToken ->
+            state = BlockMappingKeyState
+            Ok(emptyScalar(after.start))
+          _ ->
+            states.addOne(BlockMappingKeyState)
+            node(true, true)
+      _ ->
+        state = BlockMappingKeyState
+        Ok(emptyScalar(t.start))
+
+  private flowSequenceEntry(first: bool) -> Result[Event, YamlError]
+    if first then skip()?
+    var t = peek()?
+    if !(t.kind is FlowSequenceEndToken)
+      if !first
+        if t.kind is FlowEntryToken
+          skip()?
+          t = peek()?
+        else
+          return Err(YamlError("expected ',' or ']' in the flow sequence", t.start))
+      t.kind match
+        KeyToken ->
+          state = FlowSequenceEntryMappingKeyState
+          skip()?
+          return Ok(Event(MappingStart(None, None, Flow), t.start, t.end))
+        ValueToken ->
+          state = FlowSequenceEntryMappingKeyState
+          return Ok(Event(MappingStart(None, None, Flow), t.start, t.start))
+        FlowSequenceEndToken -> ()
+        _ ->
+          states.addOne(FlowSequenceEntryState)
+          return node(false, false)
+    pop()
+    skip()?
+    Ok(Event(SequenceEnd, t.start, t.end))
+
+  private flowSequenceEntryMappingKey() -> Result[Event, YamlError]
+    val t = peek()?
+    t.kind match
+      ValueToken | FlowEntryToken | FlowSequenceEndToken ->
+        state = FlowSequenceEntryMappingValueState
+        Ok(emptyScalar(t.start))
+      _ ->
+        states.addOne(FlowSequenceEntryMappingValueState)
+        node(false, false)
+
+  private flowSequenceEntryMappingValue() -> Result[Event, YamlError]
+    val t = peek()?
+    if t.kind is ValueToken
+      skip()?
+      val after = peek()?
+      after.kind match
+        FlowEntryToken | FlowSequenceEndToken -> ()
+        _ ->
+          states.addOne(FlowSequenceEntryMappingEndState)
+          return node(false, false)
+      state = FlowSequenceEntryMappingEndState
+      return Ok(emptyScalar(after.start))
+    state = FlowSequenceEntryMappingEndState
+    Ok(emptyScalar(t.start))
+
+  private flowSequenceEntryMappingEnd() -> Result[Event, YamlError]
+    val t = peek()?
+    state = FlowSequenceEntryState
+    Ok(Event(MappingEnd, t.start, t.start))
+
+  private flowMappingKey(first: bool) -> Result[Event, YamlError]
+    if first then skip()?
+    var t = peek()?
+    if !(t.kind is FlowMappingEndToken)
+      if !first
+        if t.kind is FlowEntryToken
+          skip()?
+          t = peek()?
+        else
+          return Err(YamlError("expected ',' or '}' in the flow mapping", t.start))
+      t.kind match
+        KeyToken ->
+          skip()?
+          val after = peek()?
+          after.kind match
+            ValueToken | FlowEntryToken | FlowMappingEndToken ->
+              state = FlowMappingValueState
+              return Ok(emptyScalar(after.start))
+            _ ->
+              states.addOne(FlowMappingValueState)
+              return node(false, false)
+        ValueToken ->
+          state = FlowMappingValueState
+          return Ok(emptyScalar(t.start))
+        FlowMappingEndToken -> ()
+        _ ->
+          states.addOne(FlowMappingEmptyValueState)
+          return node(false, false)
+    pop()
+    skip()?
+    Ok(Event(MappingEnd, t.start, t.end))
+
+  private flowMappingValue(empty: bool) -> Result[Event, YamlError]
+    val t = peek()?
+    if empty
+      state = FlowMappingKeyState
+      return Ok(emptyScalar(t.start))
+    if t.kind is ValueToken
+      skip()?
+      val after = peek()?
+      after.kind match
+        FlowEntryToken | FlowMappingEndToken -> ()
+        _ ->
+          states.addOne(FlowMappingKeyState)
+          return node(false, false)
+      state = FlowMappingKeyState
+      return Ok(emptyScalar(after.start))
+    state = FlowMappingKeyState
+    Ok(emptyScalar(t.start))

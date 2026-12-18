@@ -1,0 +1,42 @@
+module dev.avinlang.yaml
+
+// What one token of YAML text is. The scanner turns text into tokens; the parser turns tokens into
+// events.
+private data TokenKind
+  StreamStartToken
+  StreamEndToken
+  VersionDirectiveToken(version: string)
+  TagDirectiveToken(handle: string, prefix: string)
+  DocumentStartToken
+  DocumentEndToken
+  BlockSequenceStartToken
+  BlockMappingStartToken
+  BlockEndToken
+  FlowSequenceStartToken
+  FlowSequenceEndToken
+  FlowMappingStartToken
+  FlowMappingEndToken
+  BlockEntryToken
+  FlowEntryToken
+  KeyToken
+  ValueToken
+  AliasToken(name: string)
+  AnchorToken(name: string)
+  // A shorthand tag's handle and suffix, its `%`-escapes decoded; a verbatim tag has the handle "",
+  // and the non-specific `!` has the handle "" and the suffix "!".
+  TagToken(handle: string, suffix: string)
+  ScalarToken(value: string, style: ScalarStyle)
+
+private data Token(kind: TokenKind, start: Mark, end: Mark)
+
+// A place where an implicit key may have begun: the token it would be inserted before, counted over
+// the whole stream, and where. `required` is set where a key must follow, at a block mapping's own
+// indentation. `multiline` records that a key in a flow collection was dropped for running past its
+// line, so a `:` after it is an error rather than an empty key.
+private class SimpleKey(
+    var possible: bool,
+    var required: bool,
+    var tokenNumber: int,
+    var mark: Mark,
+    var multiline: bool,
+)

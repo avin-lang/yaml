@@ -1,0 +1,320 @@
+module tests
+
+// The event parser on small inputs: each scalar style with its folding, chomping and escapes,
+// collections of both styles, properties, directives, documents, positions, and errors with their
+// places.
+import dev.avinlang.yaml
+import dev.avinlang.yaml.{Event, EventKind, Mark, YamlError}
+
+// The events of `text` in the suite's notation, without the stream's and the document's own.
+body(text: string) -> Vector[string]
+  val events = yaml.events(text) match
+    Ok(es) -> es
+    Err(e) -> fail(s"$e")
+  events.map(e -> notation(e.kind)).filter(
+    s -> !s.startsWith("+STR")
+      && !s.startsWith("-STR")
+      && !s.startsWith("+DOC")
+      && !s.startsWith("-DOC")
+  )
+
+// The one scalar `text` holds, as the notation writes it.
+scalar(text: string) -> string
+  val b = body(text)
+  assertEq(b.length, 1)
+  b(0)
+
+// The error reading `text` gives.
+failure(text: string) -> YamlError = yaml.events(text) match
+  Ok(_) -> fail(s"expected an error reading: $text")
+  Err(e) -> e
+
+@test("a plain scalar folds its lines into one, an empty line into a line feed")
+plainFolding()
+  assertEq(scalar("a\nb"), "=VAL :a b")
+  assertEq(scalar("a\n\nb"), "=VAL :a\\nb")
+  assertEq(scalar("a\n\n\nb"), "=VAL :a\\n\\nb")
+  assertEq(scalar("  a  \n  b  "), "=VAL :a b")
+  assertEq(scalar("a:b"), "=VAL :a:b")
+  assertEq(scalar("a #b"), "=VAL :a")
+  assertEq(scalar("a#b"), "=VAL :a#b")
+  assertEq(scalar("-a"), "=VAL :-a")
+  assertEq(scalar("?a"), "=VAL :?a")
+  assertEq(scalar(":a"), "=VAL ::a")
+
+@test("a single-quoted scalar doubles its quote and folds its lines")
+singleQuoted()
+  assertEq(scalar("'it''s'"), "=VAL 'it's")
+  assertEq(scalar("'a\n  b'"), "=VAL 'a b")
+  assertEq(scalar("'a\n\n  b'"), "=VAL 'a\\nb")
+  assertEq(scalar("''"), "=VAL '")
+  assertEq(scalar("'\\n'"), "=VAL '\\\\n")
+  assertEq(scalar("' a '"), "=VAL ' a ")
+
+@test("a double-quoted scalar reads every escape")
+doubleQuotedEscapes()
+  assertEq(
+    scalar("\"\\0\\a\\b\\t\\n\\v\\f\\r\\e\""),
+    "=VAL \"\u{0}\u{7}\\b\\t\\n\u{b}\u{c}\\r\u{1b}",
+  )
+  assertEq(scalar("\"\\ \\\"\\/\\\\\""), "=VAL \" \"/\\\\")
+  assertEq(scalar("\"\\N\\_\\L\\P\""), "=VAL \"\u{85}\u{a0}\u{2028}\u{2029}")
+  assertEq(scalar("\"\\x41\\u00e9\\U0001F600\""), "=VAL \"Aé😀")
+  assertEq(scalar("\"\\\t\""), "=VAL \"\\t")
+
+@test("a double-quoted scalar folds its lines, and an escaped line break joins them")
+doubleQuotedFolding()
+  assertEq(scalar("\"a\n  b\""), "=VAL \"a b")
+  assertEq(scalar("\"a  \n\n  b\""), "=VAL \"a\\nb")
+  assertEq(scalar("\"a\\\n  b\""), "=VAL \"ab")
+  assertEq(scalar("\"a\\\n\n  b\""), "=VAL \"a\\nb")
+  assertEq(scalar("\"a \\\n b\""), "=VAL \"a b")
+
+@test("a bad escape, too few hex digits and a surrogate are errors at the escape")
+badEscapes()
+  assertEq(failure("\"\\q\"").column, 2)
+  assertEq(failure("\"\\x4\"").message, "an escape needs 2 hexadecimal digits")
+  assertEq(failure("\"\\ud800\"").message, "an escape names no character")
+  assertEq(failure("\"abc").message, "the text ended inside a quoted scalar")
+
+@test("a literal scalar keeps its lines; clip, strip and keep chomp its end")
+literalChomping()
+  assertEq(scalar("|\n a\n b\n\n"), "=VAL |a\\nb\\n")
+  assertEq(scalar("|-\n a\n b\n\n"), "=VAL |a\\nb")
+  assertEq(scalar("|+\n a\n b\n\n"), "=VAL |a\\nb\\n\\n")
+  assertEq(scalar("|\n a"), "=VAL |a\\n")
+  assertEq(scalar("|-\n a"), "=VAL |a")
+  assertEq(scalar("|\n"), "=VAL |")
+  assertEq(scalar("|+\n\n"), "=VAL |\\n")
+
+@test("a folded scalar folds lines but keeps more-indented lines and empty lines")
+foldedScalar()
+  assertEq(scalar(">\n a\n b\n"), "=VAL >a b\\n")
+  assertEq(scalar(">\n a\n\n b\n"), "=VAL >a\\nb\\n")
+  assertEq(scalar(">\n a\n   b\n c\n"), "=VAL >a\\n  b\\nc\\n")
+  assertEq(scalar(">-\n a\n b\n"), "=VAL >a b")
+
+@test("an indentation indicator fixes the content's indentation, in either order with chomping")
+indentationIndicator()
+  assertEq(scalar("|2\n   a\n  b\n"), "=VAL | a\\nb\\n")
+  assertEq(scalar("|2-\n   a\n"), "=VAL | a")
+  assertEq(scalar("|-2\n   a\n"), "=VAL | a")
+  assertEq(body("- |1\n  a\n"), ["+SEQ", "=VAL | a\\n", "-SEQ"])
+  assertEq(failure("|0\n a\n").message, "a block scalar's indentation indicator must be 1 to 9")
+  assertEq(
+    failure("|\n  \n a\n").message,
+    "a block scalar's leading empty line has more spaces than its first content line",
+  )
+
+@test("block and flow collections give their starts and ends with their style")
+collections()
+  assertEq(body("- a\n- b"), ["+SEQ", "=VAL :a", "=VAL :b", "-SEQ"])
+  assertEq(body("a: 1\nb: 2"), ["+MAP", "=VAL :a", "=VAL :1", "=VAL :b", "=VAL :2", "-MAP"])
+  assertEq(body("[a, b]"), ["+SEQ []", "=VAL :a", "=VAL :b", "-SEQ"])
+  assertEq(body("{a: 1, b}"), ["+MAP {}", "=VAL :a", "=VAL :1", "=VAL :b", "=VAL :", "-MAP"])
+  assertEq(body("[a: 1]"), ["+SEQ []", "+MAP {}", "=VAL :a", "=VAL :1", "-MAP", "-SEQ"])
+  assertEq(body("a:\n- b\n- c"), ["+MAP", "=VAL :a", "+SEQ", "=VAL :b", "=VAL :c", "-SEQ", "-MAP"])
+  assertEq(
+    body("- - a\n  - b\n- c"),
+    ["+SEQ", "+SEQ", "=VAL :a", "=VAL :b", "-SEQ", "=VAL :c", "-SEQ"],
+  )
+  assertEq(body("[a, b, ]"), ["+SEQ []", "=VAL :a", "=VAL :b", "-SEQ"])
+  assertEq(body("{\"a\":b}"), ["+MAP {}", "=VAL \"a", "=VAL :b", "-MAP"])
+
+@test("an explicit key may hold a collection, and either side may be empty")
+explicitKeys()
+  assertEq(body("? a\n: b"), ["+MAP", "=VAL :a", "=VAL :b", "-MAP"])
+  assertEq(body("? - a\n: b"), ["+MAP", "+SEQ", "=VAL :a", "-SEQ", "=VAL :b", "-MAP"])
+  assertEq(body("? a"), ["+MAP", "=VAL :a", "=VAL :", "-MAP"])
+  assertEq(body(": b"), ["+MAP", "=VAL :", "=VAL :b", "-MAP"])
+  assertEq(body("{? a: b}"), ["+MAP {}", "=VAL :a", "=VAL :b", "-MAP"])
+
+@test("anchors, aliases and tags go to the node they stand before")
+properties()
+  assertEq(body("&a x: *a"), ["+MAP", "=VAL &a :x", "=ALI *a", "-MAP"])
+  assertEq(body("&m\nx: y"), ["+MAP &m", "=VAL :x", "=VAL :y", "-MAP"])
+  assertEq(body("!!str a"), ["=VAL <tag:yaml.org,2002:str> :a"])
+  assertEq(body("!local a"), ["=VAL <!local> :a"])
+  assertEq(body("! a"), ["=VAL <!> :a"])
+  assertEq(body("!<tag:x,2000:y> a"), ["=VAL <tag:x,2000:y> :a"])
+  assertEq(body("!e%21x a"), ["=VAL <!e!x> :a"])
+  assertEq(body("&a !!str"), ["=VAL &a <tag:yaml.org,2002:str> :"])
+  assertEq(body("[&a b, *a]"), ["+SEQ []", "=VAL &a :b", "=ALI *a", "-SEQ"])
+  assertEq(body("&a: b"), ["=VAL &a: :b"])
+
+@test("a %TAG directive gives a handle its prefix for that document only")
+tagDirectives()
+  val events = yaml.events(
+    "%TAG !e! tag:e.com,2000:\n--- !e!x a\n...\n--- !!str b"
+  ).ok.get.map(e -> notation(e.kind))
+  assertEq(
+    events,
+    [
+      "+STR",
+      "+DOC ---",
+      "=VAL <tag:e.com,2000:x> :a",
+      "-DOC ...",
+      "+DOC ---",
+      "=VAL <tag:yaml.org,2002:str> :b",
+      "-DOC",
+      "-STR",
+    ],
+  )
+  assertEq(failure("--- !e!x a").message, "the tag handle !e! is not declared")
+  assertEq(failure("%TAG ! a\n%TAG ! b\n--- x").message, "the tag handle ! is declared twice")
+
+@test("a document's start, end and directives are reported on its events")
+documents()
+  val events = yaml.events("%YAML 1.2\n%TAG !! tag:x:\n--- !!str a\n...\nb\n--- c").ok.get
+  events(1).kind match
+    EventKind.DocumentStart(explicit, version, tags) ->
+      assert(explicit)
+      assertEq(version, Some("1.2"))
+      assertEq(tags.length, 1)
+      assertEq(tags(0).handle, "!!")
+      assertEq(tags(0).prefix, "tag:x:")
+    _ -> fail("expected a document start")
+  assertEq(
+    events.map(e -> notation(e.kind)),
+    [
+      "+STR", "+DOC ---", "=VAL <tag:x:str> :a", "-DOC ...", "+DOC", "=VAL :b", "-DOC", "+DOC ---",
+      "=VAL :c", "-DOC", "-STR"
+    ],
+  )
+  assertEq(yaml.events("").ok.get.map(e -> notation(e.kind)), ["+STR", "-STR"])
+  assertEq(yaml.events("# only\n").ok.get.length, 2)
+  assertEq(
+    yaml.events("---").ok.get.map(e -> notation(e.kind)),
+    ["+STR", "+DOC ---", "=VAL :", "-DOC", "-STR"],
+  )
+
+@test("a directive after a document that has no '...' is an error, as is a repeated %YAML")
+directiveErrors()
+  assertEq(
+    failure("--- |\n a\n%YAML 1.2\n--- b").message,
+    "a directive must follow a document that ends with '...'",
+  )
+  // At the top level a plain scalar's next line may begin with `%`: it is more of the scalar.
+  assertEq(body("a\n%YAML 1.2"), ["=VAL :a %YAML 1.2"])
+  assertEq(
+    failure("%YAML 1.2\n%YAML 1.2\n--- a").message,
+    "a document may have only one %YAML directive",
+  )
+  assertEq(failure("%YAML 2.0\n--- a").message, "YAML version 2.0 is not supported")
+  assertEq(
+    failure("%YAML 1.2 x\n--- a").message,
+    "nothing but a comment may follow a directive on its line",
+  )
+  assertEq(yaml.events("%FOO bar\n--- a").ok.get.length, 5)
+
+@test("an event's start and end are its place in the text, line and column counted from 1")
+positions()
+  val ok = yaml.events("key:\n  - 'v'").ok.get
+  assertEq(ok(2).start, Mark(0, 1, 1))
+  assertEq(ok(3).start, Mark(0, 1, 1))
+  assertEq(ok(4).start, Mark(7, 2, 3))
+  assertEq(ok(5).start, Mark(9, 2, 5))
+  assertEq(ok(5).end, Mark(12, 2, 8))
+
+@test("an error carries its line and column and displays them")
+errorPlaces()
+  val e = failure("a: b\nc: d: e")
+  assertEq(e.line, 2)
+  assertEq(e.column, 5)
+  assertEq(s"$e", "a mapping value is not allowed here at line 2, column 5")
+  assertEq(failure("a: 1\n b: 2").line, 2)
+  assertEq(failure("[a, b").message, "the text ended inside a flow collection")
+  assertEq(
+    failure("a: \"x\"#c").message,
+    "a comment must be separated from what comes before it by white space",
+  )
+  assertEq(failure("--- a: b").message, "a mapping value is not allowed here")
+  assertEq(failure("&a &b x").message, "a node may have only one anchor")
+  assertEq(failure("[-]").message, "'-' may not stand alone in a flow collection")
+  assertEq(failure("a\u{1}").message, "a character that may not appear in YAML text, U+0001")
+
+@test("tabs may separate but not indent")
+tabs()
+  assertEq(body("a:\tb"), ["+MAP", "=VAL :a", "=VAL :b", "-MAP"])
+  assertEq(body("-\ta"), ["+SEQ", "=VAL :a", "-SEQ"])
+  assertEq(failure("a:\n\tb: c").message, "a tab may not be used as indentation")
+  assertEq(
+    failure("-\t- a").message,
+    "a tab may not separate an indicator from the block collection after it",
+  )
+
+@test("line breaks may be CR LF or CR, and read as line feeds")
+lineBreaks()
+  assertEq(body("a: |\r\n  x\r\n  y\r\n"), ["+MAP", "=VAL :a", "=VAL |x\\ny\\n", "-MAP"])
+  assertEq(body("- a\r- b"), ["+SEQ", "=VAL :a", "=VAL :b", "-SEQ"])
+  assertEq(scalar("\"a\r\n\r\n b\""), "=VAL \"a\\nb")
+
+@test("a byte-order mark at the start is passed over")
+byteOrderMark()
+  assertEq(scalar("\u{feff}a"), "=VAL :a")
+
+@test("the lazy event list reads events only as far as it is walked, ending at an error")
+lazyList()
+  val all = yaml.lazyEvents("- a\n- b")
+  assertEq(
+    all.map(r -> notation(r.ok.get.kind)).toVector,
+    ["+STR", "+DOC", "+SEQ", "=VAL :a", "=VAL :b", "-SEQ", "-DOC", "-STR"],
+  )
+  // The error is on the third line; the first events are read without reaching it.
+  val bad = yaml.lazyEvents("- a\n- b\n]")
+  assertEq(bad.take(2).map(r -> notation(r.ok.get.kind)).toVector, ["+STR", "+DOC"])
+  val rest = bad.toVector
+  assert(rest.length > 3)
+  assert(rest.last is Err(_))
+  assert(rest.init.forall(r -> r is Ok(_)))
+
+@test("the parser returns its first error on every later call")
+stickyError()
+  val p = yaml.Parser("]")
+  assert(p.next().ok.isDefined)
+  val first = p.next()
+  assert(first is Err(_))
+  assertEq(p.next().err, first.err)
+
+@test(
+  "a flow mapping's key may span lines and have its ':' on a later line; a flow sequence's may not"
+)
+flowKeys()
+  assertEq(body("{\"a\"\n: b}"), ["+MAP {}", "=VAL \"a", "=VAL :b", "-MAP"])
+  assertEq(body("{\"a\"\n:b}"), ["+MAP {}", "=VAL \"a", "=VAL :b", "-MAP"])
+  assertEq(body("{a\n b: c}"), ["+MAP {}", "=VAL :a b", "=VAL :c", "-MAP"])
+  assertEq(body("{: b}"), ["+MAP {}", "=VAL :", "=VAL :b", "-MAP"])
+  assertEq(body("[: b]"), ["+SEQ []", "+MAP {}", "=VAL :", "=VAL :b", "-MAP", "-SEQ"])
+  assertEq(failure("[a\n: b]").message, "an implicit key must be on a single line")
+
+@test("an implicit key is at most 1024 characters")
+longKeys()
+  val k1024 = "k".repeat(1024)
+  assertEq(body(s"$k1024: v").length, 4)
+  assertEq(failure(s"${k1024}k: v").message, "a mapping value is not allowed here")
+
+@test(
+  "a top-level block scalar's content may start in the first column, but ends at a document marker"
+)
+topLevelBlockScalar()
+  assertEq(scalar("--- |\nfoo\nbar\n"), "=VAL |foo\\nbar\\n")
+  assertEq(
+    yaml.events("--- >\na\n--- b").ok.get.map(e -> notation(e.kind)),
+    ["+STR", "+DOC ---", "=VAL >a\\n", "-DOC", "+DOC ---", "=VAL :b", "-DOC", "-STR"],
+  )
+
+@test("content may not follow '...' on its line, and a flow line must be indented past its block")
+layoutErrors()
+  assertEq(
+    failure("a\n... b").message,
+    "nothing but a comment may follow a document end marker on its line",
+  )
+  assertEq(yaml.events("a\n... # done").ok.get.length, 5)
+  assertEq(
+    failure("k: [a,\nb]").message,
+    "a flow collection's line must be indented more than the block around it",
+  )
+  assertEq(
+    body("k: [a,\n b]"),
+    ["+MAP", "=VAL :k", "+SEQ []", "=VAL :a", "=VAL :b", "-SEQ", "-MAP"],
+  )
