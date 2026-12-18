@@ -1,0 +1,228 @@
+module tests
+
+// The emitter against the yaml-test-suite: every case that must parse is written back to text from
+// its events and from its node tree, and the text read again must give the same events and the same
+// tree.
+import avin.fs
+import dev.avinlang.yaml
+
+import dev.avinlang.yaml.{
+  Document, DumpOptions, EventKind, CollectionStyle, LoadOptions, Node, NodeKind, ScalarStyle,
+  Schema,
+}
+
+// The cases that must parse.
+validCases() -> Vector[string] = caseIds().filter(id -> !fs.exists(s"$suiteDir/$id/error"))
+
+caseText(id: string) -> string = fs.readText(s"$suiteDir/$id/in.yaml").ok.get
+
+// `k` with what the emitter may change cleared: whether a document's markers are written, which it
+// adds where the text needs them, and, when `styles` is false, the styles a collection style forced
+// on every collection changes: the collection's own, and a scalar's that flow style cannot hold.
+normal(k: EventKind, styles: bool) -> EventKind = k match
+  EventKind.DocumentStart(_, v, t) -> EventKind.DocumentStart(false, v, t)
+  EventKind.DocumentEnd(_) -> EventKind.DocumentEnd(false)
+  EventKind.Scalar(a, t, v, s) -> EventKind.Scalar(a, t, v, if styles then s else ScalarStyle.Plain)
+  EventKind.SequenceStart(a, t, s) -> EventKind.SequenceStart(
+    a,
+    t,
+    if styles then s else CollectionStyle.Block,
+  )
+  EventKind.MappingStart(a, t, s) -> EventKind.MappingStart(
+    a,
+    t,
+    if styles then s else CollectionStyle.Block,
+  )
+  _ -> k
+
+// Whether a marker the original document has is still there.
+keepsMarkers(original: EventKind, again: EventKind) -> bool = (original, again) match
+  (EventKind.DocumentStart(true, _, _), EventKind.DocumentStart(false, _, _)) -> false
+  (EventKind.DocumentEnd(true), EventKind.DocumentEnd(false)) -> false
+  _ -> true
+
+// What is wrong with writing `events` with `options` and reading the text back, or `None`.
+eventTrip(events: Vector[EventKind], options: DumpOptions, styles: bool) -> Option[string]
+  val text = yaml.emitEvents(events, options) match
+    Ok(t) -> t
+    Err(e) -> return Some(s"emitting failed: $e")
+  val again = yaml.events(text) match
+    Ok(es) -> es.map(e -> e.kind)
+    Err(e) -> return Some(s"the text does not read back: $e\n$text")
+  val want = events.map(k -> notation(normal(k, styles)))
+  val got = again.map(k -> notation(normal(k, styles)))
+  if events.map(k -> normal(k, styles)) != again.map(k -> normal(k, styles))
+    return Some(s"${firstDifference(want, got)}\n$text")
+  var i = 0
+  while i < events.length
+    if !keepsMarkers(events(i), again(i)) then return Some(s"a marker was dropped\n$text")
+    i += 1
+  None
+
+eventsOf(text: string) -> Vector[EventKind] = yaml.events(text).ok.get.map(e -> e.kind)
+
+checkEvents(options: DumpOptions, styles: bool) -> Vector[string]
+  val failures = Buffer[string]()
+  for id in validCases()
+    if eventTrip(eventsOf(caseText(id)), options, styles) is Some(why)
+      failures.addOne(s"$id: $why")
+  for f in failures
+    println(f)
+  failures.toVector
+
+@test("every valid suite case's events are written and read back as the same events")
+eventsRoundTrip()
+  assertEq(validCases().length, 308)
+  assertEq(checkEvents(DumpOptions(), true).length, 0)
+
+@test("events round-trip with an indentation of 4 and a width of 10, folding long scalars")
+eventsRoundTripNarrow()
+  assertEq(checkEvents(DumpOptions(indent = 4, width = 10), true).length, 0)
+
+@test("events round-trip with an indentation of 1 and a width of 1, folding at every space")
+eventsRoundTripNarrowest()
+  assertEq(checkEvents(DumpOptions(indent = 1, width = 1), true).length, 0)
+
+@test("events round-trip with every collection written in flow style")
+eventsRoundTripFlow()
+  assertEq(checkEvents(DumpOptions(collections = Some(CollectionStyle.Flow)), false).length, 0)
+
+@test("events round-trip with every collection written in block style where it can be")
+eventsRoundTripBlock()
+  assertEq(checkEvents(DumpOptions(collections = Some(CollectionStyle.Block)), false).length, 0)
+
+@test("events round-trip with every document marker written")
+eventsRoundTripMarkers()
+  assertEq(checkEvents(DumpOptions(explicitStart = true, explicitEnd = true), true).length, 0)
+
+@test("every prefix of every case's text that parses is written and read back as the same events")
+eventsRoundTripPrefixes()
+  val failures = Buffer[string]()
+  var tripped = 0
+  for id in caseIds()
+    val chars = caseText(id).chars
+    var k = 0
+    while k <= chars.length
+      if yaml.events(chars.slice(0, k).mkString("")) is Ok(es)
+        tripped += 1
+        if eventTrip(es.map(e -> e.kind), DumpOptions(), true) is Some(why)
+          failures.addOne(s"$id, first $k characters: $why")
+      k += 1
+  for f in failures.toVector.take(20)
+    println(f)
+  assert(tripped > 1000)
+  assertEq(failures.length, 0)
+
+@test(
+  "every prefix of every case's events, and the events with any one left out, fail without a trap"
+)
+eventsGarbage()
+  var refused = 0
+  for id in validCases()
+    val events = eventsOf(caseText(id))
+    var k = 0
+    while k < events.length
+      if yaml.emitEvents(events.slice(0, k)) is Err(_) then refused += 1
+      val without = events.slice(0, k) ++ events.slice(k + 1, events.length)
+      _ = yaml.emitEvents(without)
+      k += 1
+    _ = yaml.emitEvents(events.reverse)
+  // A stream cut short is never complete.
+  assert(refused >= 307)
+
+// A node's shape as text: its tag, anchor, style and content, its items or entries in order, and
+// nothing of where it was read. A scalar's style is left to `keepsStyles`.
+shape(n: Node) -> string
+  val a = n.anchor.map(x -> s"&$x ").getOrElse("")
+  n.kind match
+    NodeKind.Scalar(v, _) -> s"$a<${n.tag}> ${escaped(v)}"
+    NodeKind.Sequence(items, s) -> s"$a<${n.tag}> $s [${items.map(shape).mkString(", ")}]"
+    NodeKind.Mapping(entries, s) -> s"$a<${n.tag}> $s {${entries.map(
+      e -> shape(e.0) + ": " + shape(e.1)
+    ).mkString(", ")}}"
+
+// The scalars' styles in the order written, with a plain one that came back quoted counted as kept.
+scalarStyles(n: Node, out: Buffer[ScalarStyle])
+  n.kind match
+    NodeKind.Scalar(_, s) -> out.addOne(s)
+    NodeKind.Sequence(items, _) -> for i in items
+      scalarStyles(i, out)
+    NodeKind.Mapping(entries, _) -> for e in entries
+      scalarStyles(e.0, out)
+      scalarStyles(e.1, out)
+
+// Whether each scalar of `again` has its style in `original`, or was plain there and is quoted now,
+// or is a literal block holding several lines.
+keepsStyles(original: Node, again: Node) -> bool
+  val a = Buffer[ScalarStyle]()
+  val b = Buffer[ScalarStyle]()
+  scalarStyles(original, a)
+  scalarStyles(again, b)
+  if a.length != b.length then return false
+  var i = 0
+  while i < a.length
+    if a(i) != b(i)
+      if !(a(i) is ScalarStyle.Plain) || b(i) is ScalarStyle.Folded then return false
+    i += 1
+  true
+
+// What is wrong with dumping case `id`'s documents and loading the text again, or `None`.
+treeTrip(id: string, schema: Schema, dump: DumpOptions) -> Option[string]
+  val docs = yaml.documents(caseText(id), LoadOptions(schema = schema)) match
+    Ok(ds) -> ds
+    Err(_) -> return None
+  val text = yaml.dumpDocuments(docs, dump) match
+    Ok(t) -> t
+    Err(e) -> return Some(s"dumping failed: $e")
+  val again = yaml.documents(text, LoadOptions(schema = schema)) match
+    Ok(ds) -> ds
+    Err(e) -> return Some(s"the text does not load: $e\n$text")
+  if again.length != docs.length then return Some(s"${again.length} documents\n$text")
+  var i = 0
+  while i < docs.length
+    val want = shape(docs(i).root)
+    val got = shape(again(i).root)
+    if want != got then return Some(s"document ${i + 1}: expected $want, got $got\n$text")
+    if !keepsStyles(docs(i).root, again(i).root)
+      return Some(s"document ${i + 1}: a scalar's style changed\n$text")
+    if docs(i).version != again(i).version || docs(i).tags != again(i).tags
+      return Some(s"document ${i + 1}'s directives differ\n$text")
+    i += 1
+  None
+
+checkTrees(schema: Schema, dump: DumpOptions) -> int
+  var failures = 0
+  for id in validCases()
+    if treeTrip(id, schema, dump) is Some(why)
+      println(s"$id: $why")
+      failures += 1
+  failures
+
+@test("every valid suite case's trees are dumped and loaded back as the same trees")
+treesRoundTrip()
+  assertEq(checkTrees(Schema.Core, DumpOptions()), 0)
+
+@test("trees round-trip under the failsafe schema")
+treesRoundTripFailsafe()
+  assertEq(checkTrees(Schema.Failsafe, DumpOptions(schema = Schema.Failsafe)), 0)
+
+@test("trees round-trip under the JSON schema, for the cases it loads")
+treesRoundTripJson()
+  assertEq(checkTrees(Schema.Json, DumpOptions(schema = Schema.Json)), 0)
+
+@test("trees round-trip narrow, with an indentation of 3 and a width of 5")
+treesRoundTripNarrow()
+  assertEq(checkTrees(Schema.Core, DumpOptions(indent = 3, width = 5)), 0)
+
+@test("a tree loaded and dumped writes each shared node once and then as aliases")
+treesKeepAliases()
+  var failures = 0
+  for id in validCases()
+    if yaml.documents(caseText(id)) is Ok(docs)
+      val text = yaml.dumpDocuments(docs).ok.get
+      val before = eventsOf(caseText(id)).filter(k -> k is EventKind.Alias(_)).length
+      val after = eventsOf(text).filter(k -> k is EventKind.Alias(_)).length
+      if before != after
+        println(s"$id: $before aliases, then $after\n$text")
+        failures += 1
+  assertEq(failures, 0)

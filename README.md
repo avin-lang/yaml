@@ -20,6 +20,30 @@ prints `app`, `8080` and `2`. Aliases share the node their anchor names, a key w
 mapping is an error, and `yaml.load(text, LoadOptions(schema = Schema.Json))` or `Schema.Failsafe`
 (both imported from `dev.avinlang.yaml`) choose the other schemas.
 
+## Writing
+
+`yaml.dump(node)` writes a tree back to YAML text, `yaml.dumpAll(nodes)` a stream of documents, and
+`yaml.emitEvents(events)` an event stream:
+
+```
+import dev.avinlang.yaml
+
+val doc = yaml.load("a: &x [1, 'true', \"two\\nlines\"]\nb: *x").ok.get
+println(yaml.dump(doc).ok.get)
+```
+
+prints the same tree, each scalar in its own style where it can be, the shared list once with its
+anchor and then as an alias:
+
+```
+a: &x [1, 'true', "two\nlines"]
+b: *x
+```
+
+A string that would read back as another type is quoted, text of several lines in block context
+becomes a literal block, and `DumpOptions` (imported from `dev.avinlang.yaml`) sets the indentation,
+the width long scalars fold at, a block or flow style for every collection, and document markers.
+
 ## Events
 
 `yaml.events(text)` reads a YAML stream into its events, or the first thing wrong with it, with

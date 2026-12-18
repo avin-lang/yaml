@@ -1,0 +1,1031 @@
+module tests.emit
+
+// The emitter: how each scalar style is chosen and written, keys, collections, tags, anchors and
+// aliases, documents and their markers, the options, and the errors.
+import tests.escaped
+import dev.avinlang.yaml
+
+import dev.avinlang.yaml.{
+  CollectionStyle, Document, DumpOptions, Emitter, EventKind, LoadOptions, Mark, Node, NodeKind,
+  ScalarStyle, Schema, TagDirective,
+}
+
+val here = Mark(0, 1, 1)
+
+// A scalar node with the tag `tag`, the text `value` and the style `style`.
+scalarNode(value: string, tag: string = yaml.strTag, style: ScalarStyle = ScalarStyle.Plain) -> Node = Node(
+  NodeKind.Scalar(value, style),
+  tag,
+  None,
+  here,
+  here,
+)
+
+seqNode(items: Vector[Node], style: CollectionStyle = CollectionStyle.Block) -> Node = Node(
+  NodeKind.Sequence(items, style),
+  yaml.seqTag,
+  None,
+  here,
+  here,
+)
+
+mapNode(entries: Vector[(Node, Node)], style: CollectionStyle = CollectionStyle.Block) -> Node = Node(
+  NodeKind.Mapping(entries, style),
+  yaml.mapTag,
+  None,
+  here,
+  here,
+)
+
+withAnchor(n: Node, name: string) -> Node = Node(n.kind, n.tag, Some(name), n.start, n.end)
+
+// The text `n` dumps to, which must dump.
+dumped(n: Node, options: DumpOptions = DumpOptions()) -> string = yaml.dump(n, options) match
+  Ok(t) -> t
+  Err(e) -> s"error: $e"
+
+// The text the string `s` dumps to at the top of a document.
+str(
+    s: string,
+    style: ScalarStyle = ScalarStyle.Plain,
+) -> string = dumped(scalarNode(s, style = style))
+
+// The text the event stream of one document holding `root` emits to.
+emitted(root: Vector[EventKind], options: DumpOptions = DumpOptions()) -> string
+  val all = Buffer[EventKind]()
+  all.addOne(EventKind.StreamStart)
+  all.addOne(EventKind.DocumentStart(false, None, Vector.empty[TagDirective]()))
+  all.addAll(root)
+  all.addOne(EventKind.DocumentEnd(false))
+  all.addOne(EventKind.StreamEnd)
+  yaml.emitEvents(all.toVector, options) match
+    Ok(t) -> t
+    Err(e) -> s"error: $e"
+
+plainEvent(s: string) -> EventKind = EventKind.Scalar(None, None, s, ScalarStyle.Plain)
+
+// The error dumping `n` fails with, as it displays.
+dumpError(n: Node, options: DumpOptions = DumpOptions()) -> string = yaml.dump(n, options) match
+  Ok(t) -> s"dumped: $t"
+  Err(e) -> s"$e"
+
+// The text `s` loads back to, as a string, from `text`.
+reloaded(text: string) -> string = yaml.load(text).ok.get.text.getOrElse("(not a scalar)")
+
+// --- plain scalars ---
+
+@test("a string that reads back as itself is written plain")
+plainStrings()
+  assertEq(str("hello"), "hello\n")
+  assertEq(str("hello world"), "hello world\n")
+  assertEq(str("a#b"), "a#b\n")
+  assertEq(str("a:b"), "a:b\n")
+  assertEq(str("-a"), "-a\n")
+  assertEq(str("?a"), "?a\n")
+  assertEq(str(":a"), ":a\n")
+  assertEq(str("---a"), "---a\n")
+  assertEq(str("a\tb"), "a\tb\n")
+  assertEq(str("it's"), "it's\n")
+  assertEq(str("café ü"), "café ü\n")
+  assertEq(str("a,b[c]{d}"), "a,b[c]{d}\n")
+
+@test("a string the core schema reads as another type plain is quoted")
+plainOtherTypes()
+  for s in [
+    "true",
+    "False",
+    "TRUE",
+    "null",
+    "Null",
+    "~",
+    "1",
+    "-7",
+    "+3",
+    "0o17",
+    "0x1f",
+    "1.5",
+    ".inf",
+    "-.Inf",
+    ".nan",
+    "1e3",
+  ]
+    assertEq(str(s), s"'$s'\n")
+  // Words of YAML 1.1 and near misses are strings in 1.2.
+  for s in ["yes", "on", "0b1", "1_000", "nul", "truer", "0x", "1.2.3"]
+    assertEq(str(s), s"$s\n")
+
+@test("the empty string is quoted, and the empty !!null is written as nothing after ---")
+plainEmpty()
+  assertEq(str(""), "''\n")
+  assertEq(dumped(scalarNode("", yaml.nullTag)), "---\n")
+  assertEq(dumped(seqNode([scalarNode("", yaml.nullTag)])), "-\n")
+  assertEq(dumped(mapNode([(scalarNode("a"), scalarNode("", yaml.nullTag))])), "a:\n")
+  assertEq(yaml.load("---\n").ok.get.isNull, true)
+
+@test("a string with leading or trailing white space is quoted")
+plainWhitespace()
+  assertEq(str(" a"), "' a'\n")
+  assertEq(str("a "), "'a '\n")
+  assertEq(str("\ta"), "'\ta'\n")
+  assertEq(str("a\t"), "'a\t'\n")
+  assertEq(str(" "), "' '\n")
+
+@test("a string holding `: ` or ` #`, or ending with `:`, is quoted")
+plainIndicatorsInside()
+  assertEq(str("a: b"), "'a: b'\n")
+  assertEq(str("a:\tb"), "'a:\tb'\n")
+  assertEq(str("a:"), "'a:'\n")
+  assertEq(str("a #b"), "'a #b'\n")
+  assertEq(str("a\t#b"), "'a\t#b'\n")
+
+@test("a string beginning with an indicator is quoted")
+plainIndicatorsFirst()
+  for s in [
+    "- a",
+    "? a",
+    ": a",
+    "-",
+    "?",
+    ":",
+    "#a",
+    "&a",
+    "*a",
+    "!a",
+    "|a",
+    ">a",
+    "'a",
+    "\"a",
+    "%a",
+    "@a",
+    "`a",
+    ",a",
+    "[a",
+    "]a",
+    "{a",
+    "}a",
+  ]
+    val text = str(s)
+    assert(text.startsWith("'") || text.startsWith("\""))
+    assertEq(reloaded(text), s)
+
+@test("a document marker at the start of a string is quoted")
+plainDocumentMarkers()
+  assertEq(str("---"), "'---'\n")
+  assertEq(str("..."), "'...'\n")
+  assertEq(str("--- a"), "'--- a'\n")
+  assertEq(str("... a"), "'... a'\n")
+  assertEq(str("...a"), "...a\n")
+
+@test("in a flow collection a plain string may not hold a flow indicator")
+plainInFlow()
+  val flow = seqNode(
+    [scalarNode("a,b"), scalarNode("c]"), scalarNode("a:b"), scalarNode("x")],
+    CollectionStyle.Flow,
+  )
+  assertEq(dumped(flow), "['a,b', 'c]', a:b, x]\n")
+  assertEq(dumped(seqNode([scalarNode("a,b")])), "- a,b\n")
+  assertEq(dumped(seqNode([scalarNode("a:[")], CollectionStyle.Flow)), "['a:[']\n")
+  assertEq(dumped(seqNode([scalarNode("-]")], CollectionStyle.Flow)), "['-]']\n")
+
+@test("a key that ends with `:` is written plain, as the `:` after it follows at once")
+plainKeyEndingWithColon()
+  assertEq(dumped(mapNode([(scalarNode("a:"), scalarNode("b"))])), "a:: b\n")
+  assertEq(dumped(mapNode([(scalarNode(":"), scalarNode("b"))])), ":: b\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("a:"), scalarNode("b"))], CollectionStyle.Flow)),
+    "{a:: b}\n",
+  )
+  // As a value it is not followed by `:`.
+  assertEq(dumped(mapNode([(scalarNode("b"), scalarNode("a:"))])), "b: 'a:'\n")
+  assertEq(dumped(mapNode([(scalarNode("-"), scalarNode("b"))])), "'-': b\n")
+
+@test("a multi-line string read from plain text is written plain again by its event")
+plainMultiLine()
+  assertEq(emitted([plainEvent("a\nb")]), "a\n\n  b\n")
+  assertEq(emitted([plainEvent("a\n\nb")]), "a\n\n\n  b\n")
+  assertEq(eventsOfText("a\n\n  b\n"), [plainEvent("a\nb")])
+  // A blank beside the break, or a line that would begin as a comment or an entry, is not plain.
+  assertEq(emitted([plainEvent("a \nb")]), "|-\n  a \n  b\n")
+  assertEq(emitted([plainEvent("a\n#b")]), "|-\n  a\n  #b\n")
+  assertEq(emitted([plainEvent("a\n- b")]), "|-\n  a\n  - b\n")
+
+eventsOfText(text: string) -> Vector[EventKind]
+  val all = yaml.events(text).ok.get.map(e -> e.kind)
+  all.slice(2, all.length - 2)
+
+// --- the JSON and failsafe schemas ---
+
+@test("under the JSON schema every string is quoted, and null, booleans and numbers are plain")
+jsonSchema()
+  val options = DumpOptions(schema = Schema.Json)
+  assertEq(dumped(scalarNode("abc"), options), "'abc'\n")
+  assertEq(dumped(scalarNode("null", yaml.nullTag), options), "null\n")
+  assertEq(dumped(scalarNode("true", yaml.boolTag), options), "true\n")
+  assertEq(dumped(scalarNode("-12", yaml.intTag), options), "-12\n")
+  assertEq(dumped(scalarNode("1.5e3", yaml.floatTag), options), "1.5e3\n")
+  // A core form JSON does not have keeps its tag.
+  assertEq(dumped(scalarNode("0x1f", yaml.intTag), options), "!!int 0x1f\n")
+  // A scalar's text is written as the node holds it, even where JSON has no such form of its tag.
+  assertEq(dumped(scalarNode("", yaml.nullTag), options), "!!null\n")
+  assertEq(yaml.load("!!null", LoadOptions(schema = Schema.Json)).isErr, true)
+
+@test("under the failsafe schema every string is plain where the syntax allows")
+failsafeSchema()
+  val options = DumpOptions(schema = Schema.Failsafe)
+  assertEq(dumped(scalarNode("true"), options), "true\n")
+  assertEq(dumped(scalarNode("1"), options), "1\n")
+  assertEq(dumped(scalarNode(""), options), "---\n")
+  assertEq(dumped(scalarNode("1", yaml.intTag), options), "!!int 1\n")
+
+@test("a scalar of another type than its text reads as is written with its tag")
+tagsWhereNeeded()
+  assertEq(dumped(scalarNode("12", yaml.intTag)), "12\n")
+  assertEq(dumped(scalarNode("12", yaml.floatTag)), "!!float 12\n")
+  assertEq(dumped(scalarNode("1 2", "!point")), "!point 1 2\n")
+  assertEq(dumped(scalarNode("x", "!point", ScalarStyle.DoubleQuoted)), "!point \"x\"\n")
+  assertEq(dumped(scalarNode("12", yaml.strTag, ScalarStyle.DoubleQuoted)), "\"12\"\n")
+  assertEq(dumped(scalarNode("12", yaml.intTag, ScalarStyle.DoubleQuoted)), "!!int \"12\"\n")
+
+// --- quoted scalars ---
+
+@test("a single-quoted string doubles its quotes")
+singleQuoted()
+  assertEq(str("'a"), "'''a'\n")
+  assertEq(str("a'b", ScalarStyle.SingleQuoted), "'a''b'\n")
+  assertEq(reloaded("'''a'"), "'a")
+
+@test("a non-printable character is escaped in double quotes")
+doubleQuotedEscapes()
+  assertEq(str("\u{0}"), "\"\\0\"\n")
+  assertEq(str("a\u{7}b"), "\"a\\ab\"\n")
+  assertEq(str("\u{8}\u{b}\u{c}\u{1b}"), "\"\\b\\v\\f\\e\"\n")
+  assertEq(str("\u{1}"), "\"\\x01\"\n")
+  assertEq(str("\u{7f}"), "\"\\x7F\"\n")
+  assertEq(str("\u{9f}"), "\"\\x9F\"\n")
+  assertEq(str("\u{feff}"), "\"\\uFEFF\"\n")
+  assertEq(str("\u{fffe}"), "\"\\uFFFE\"\n")
+  assertEq(str("a\rb"), "\"a\\rb\"\n")
+  assertEq(str("\u{10ffff}"), "\u{10ffff}\n")
+
+@test("double quotes escape quotes, backslashes, tabs, line breaks and the Unicode separators")
+doubleQuotedText()
+  assertEq(str("a\"b\\c", ScalarStyle.DoubleQuoted), "\"a\\\"b\\\\c\"\n")
+  assertEq(str("a\tb\nc", ScalarStyle.DoubleQuoted), "\"a\\tb\\nc\"\n")
+  assertEq(str("\u{85}\u{2028}\u{2029}", ScalarStyle.DoubleQuoted), "\"\\N\\L\\P\"\n")
+  assertEq(str("\u{a0}é", ScalarStyle.DoubleQuoted), "\"\u{a0}é\"\n")
+  for s in ["\u{0}\u{1}\u{1f}", "\u{10ffff}", "a\"\\\t\n\r", "\u{85}\u{2028}\u{2029}\u{feff}"]
+    assertEq(reloaded(str(s, ScalarStyle.DoubleQuoted)), s)
+
+@test("text with a carriage return or a non-printable character is double-quoted whatever is asked")
+doubleQuotedForced()
+  for style in [
+    ScalarStyle.Plain,
+    ScalarStyle.SingleQuoted,
+    ScalarStyle.Literal,
+    ScalarStyle.Folded,
+  ]
+    assertEq(str("a\rb", style), "\"a\\rb\"\n")
+    assertEq(str("a\u{1}\nb", style), "\"a\\x01\\nb\"\n")
+
+// --- block scalars ---
+
+@test("multi-line text is written as a literal block with the right chomping")
+literalChomping()
+  assertEq(str("a\nb"), "|-\n  a\n  b\n")
+  assertEq(str("a\nb\n"), "|\n  a\n  b\n")
+  assertEq(str("a\nb\n\n"), "|+\n  a\n  b\n\n")
+  assertEq(str("\n", ScalarStyle.Literal), "|2+\n\n")
+  assertEq(str("\n\n", ScalarStyle.Literal), "|2+\n\n\n")
+  assertEq(str("", ScalarStyle.Literal), "|-\n")
+  assertEq(str("a", ScalarStyle.Literal), "|-\n  a\n")
+  for s in ["a\nb", "a\nb\n", "a\nb\n\n", "\n", "\n\n", "", "a"]
+    assertEq(reloaded(str(s, ScalarStyle.Literal)), s)
+
+@test(
+  "a literal block whose first line begins with a space or is empty has an indentation indicator"
+)
+literalIndentation()
+  assertEq(str(" a\nb"), "|2-\n   a\n  b\n")
+  assertEq(str("\na"), "|2-\n\n  a\n")
+  assertEq(str(" a\nb", ScalarStyle.Literal), "|2-\n   a\n  b\n")
+  assertEq(dumped(scalarNode(" a\nb"), DumpOptions(indent = 4)), "|4-\n     a\n    b\n")
+  assertEq(dumped(seqNode([scalarNode(" a\n")])), "- |2\n   a\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("k"), scalarNode(" a\n"))]), DumpOptions(indent = 3)),
+    "k: |3\n    a\n",
+  )
+  for s in [" a\nb", "\na", "  \n a\n", "\n\n a", "\t a\nb", "a\n  \nb", "a\n "]
+    assertEq(reloaded(str(s, ScalarStyle.Literal)), s)
+    assertEq(
+      yaml.load(dumped(seqNode([scalarNode(s, style = ScalarStyle.Literal)]))).ok.get(0).text.get,
+      s,
+    )
+
+@test("a literal block keeps comments, indicators, quotes and trailing spaces as text")
+literalContent()
+  for s in ["# a\nb", "- a\n- b", "a: b\nc", "'a'\n\"b\"", "a  \nb  ", "--- a\n... b", "a\n\tb"]
+    assertEq(reloaded(str(s, ScalarStyle.Literal)), s)
+    assert(str(s, ScalarStyle.Literal).startsWith("|"))
+
+@test("a folded block folds long lines at spaces and keeps the text's line breaks")
+foldedText()
+  // No line passes the width, counting its indentation, unless one word is longer.
+  val narrow = DumpOptions(width = 12)
+  val words = "aaaa bbbb cccc dddd eeee"
+  val text = dumped(scalarNode(words, style = ScalarStyle.Folded), narrow)
+  assertEq(text, ">-\n  aaaa bbbb\n  cccc dddd\n  eeee\n")
+  assertEq(reloaded(text), words)
+  assertEq(str("a\nb", ScalarStyle.Folded), ">-\n  a\n\n  b\n")
+  for s in [
+    "a\nb",
+    "a\n\nb",
+    "a\n b\nc",
+    " a\n\nb",
+    "a \nb",
+    "a\n  \nb",
+    "a\nb\n\n",
+    "\na",
+    "a  b",
+    "aaaa bbbb\n cccc dddd eeee ffff",
+  ]
+    assertEq(reloaded(dumped(scalarNode(s, style = ScalarStyle.Folded), narrow)), s)
+    assertEq(reloaded(str(s, ScalarStyle.Folded)), s)
+
+@test(
+  "a block scalar cannot be written in a flow collection or as an implicit key, and is quoted there"
+)
+blockScalarPlaces()
+  val lit = scalarNode("a\nb", style = ScalarStyle.Literal)
+  assertEq(dumped(seqNode([lit], CollectionStyle.Flow)), "[\"a\\nb\"]\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("a", style = ScalarStyle.Literal), scalarNode("b"))])),
+    "? |-\n  a\n: b\n",
+  )
+
+// --- folding ---
+
+@test("a long plain, single-quoted or double-quoted string is folded at the width")
+foldingAtWidth()
+  val narrow = DumpOptions(width = 12)
+  val words = "aaaa bbbb cccc dddd eeee"
+  assertEq(dumped(scalarNode(words), narrow), "aaaa bbbb\n  cccc dddd\n  eeee\n")
+  assertEq(
+    dumped(scalarNode(words, style = ScalarStyle.SingleQuoted), narrow),
+    "'aaaa bbbb\n  cccc dddd\n  eeee'\n",
+  )
+  assertEq(
+    dumped(scalarNode(words, style = ScalarStyle.DoubleQuoted), narrow),
+    "\"aaaa bbbb\n  cccc dddd\n  eeee\"\n",
+  )
+  assertEq(reloaded(dumped(scalarNode(words, style = ScalarStyle.DoubleQuoted), narrow)), words)
+  // A width of 0 never folds.
+  assertEq(dumped(scalarNode(words), DumpOptions(width = 0)), s"$words\n")
+
+@test("folding keeps runs of spaces, which only a double-quoted scalar can break inside")
+foldingSpaces()
+  val narrow = DumpOptions(width = 4)
+  val s = "aaaaa  bbbbb   ccccc"
+  assertEq(dumped(scalarNode(s), narrow), s"$s\n")
+  val dq = dumped(scalarNode(s, style = ScalarStyle.DoubleQuoted), narrow)
+  assertEq(dq, "\"aaaaa\n  \\ bbbbb\n  \\  ccccc\"\n")
+  assertEq(reloaded(dq), s)
+
+@test("folding does not start a line with an indicator or a comment")
+foldingIndicators()
+  val narrow = DumpOptions(width = 1)
+  for s in ["a - b", "a ? b", "a : b"]
+    val text = dumped(scalarNode(s, style = ScalarStyle.SingleQuoted), narrow)
+    assertEq(reloaded(text), s)
+  assertEq(dumped(scalarNode("a -b c"), narrow), "a\n  -b\n  c\n")
+  assertEq(dumped(scalarNode("a - b"), narrow), "a -\n  b\n")
+  assertEq(dumped(scalarNode("a #b"), narrow), "'a #b'\n")
+
+@test("an implicit key is never folded")
+foldingKeys()
+  val narrow = DumpOptions(width = 3)
+  assertEq(dumped(mapNode([(scalarNode("aa bb cc"), scalarNode("x"))]), narrow), "aa bb cc: x\n")
+
+// --- keys ---
+
+@test("a long or multi-line key, and a non-empty collection as a key, is written with `?`")
+explicitKeys()
+  val longKey = "k".repeat(129)
+  assertEq(dumped(mapNode([(scalarNode(longKey), scalarNode("v"))])), s"? $longKey\n: v\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("k".repeat(128)), scalarNode("v"))])),
+    s"${"k".repeat(128)}: v\n",
+  )
+  assertEq(dumped(mapNode([(scalarNode("a\nb"), scalarNode("v"))])), "? |-\n  a\n  b\n: v\n")
+  assertEq(dumped(mapNode([(seqNode([scalarNode("a")]), scalarNode("v"))])), "? - a\n: v\n")
+  assertEq(
+    dumped(mapNode([(mapNode([(scalarNode("a"), scalarNode("b"))]), scalarNode("v"))])),
+    "? a: b\n: v\n",
+  )
+  assertEq(
+    dumped(
+      mapNode(
+        [(seqNode([scalarNode("a")], CollectionStyle.Flow), scalarNode("v"))],
+        CollectionStyle.Flow,
+      )
+    ),
+    "{? [a] : v}\n",
+  )
+  assertEq(
+    dumped(
+      mapNode([(scalarNode(longKey), scalarNode("v"))], CollectionStyle.Flow),
+      DumpOptions(width = 0),
+    ),
+    s"{? $longKey : v}\n",
+  )
+  assertEq(
+    dumped(mapNode([(scalarNode(longKey), scalarNode("v"))], CollectionStyle.Flow)),
+    s"{? $longKey\n  : v}\n",
+  )
+
+@test(
+  "an empty collection is a key written on its line, and a double-quoted key holds its line breaks"
+)
+implicitCollectionKeys()
+  assertEq(dumped(mapNode([(seqNode([]), scalarNode("v"))])), "[]: v\n")
+  assertEq(dumped(mapNode([(mapNode([]), scalarNode("v"))])), "{}: v\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("a\nb", style = ScalarStyle.DoubleQuoted), scalarNode("v"))])),
+    "\"a\\nb\": v\n",
+  )
+
+@test(
+  "an empty key, with or without properties, is written so its `:` reads as the value indicator"
+)
+emptyKeys()
+  val nullKey = scalarNode("", yaml.nullTag)
+  assertEq(dumped(mapNode([(nullKey, scalarNode("v"))])), ": v\n")
+  assertEq(dumped(mapNode([(withAnchor(nullKey, "a"), scalarNode("v"))])), "&a : v\n")
+  assertEq(dumped(mapNode([(nullKey, scalarNode("v"))], CollectionStyle.Flow)), "{: v}\n")
+  assertEq(dumped(mapNode([(scalarNode("", "!t"), scalarNode("v"))])), "!t : v\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("", "!t"), scalarNode("v"))], CollectionStyle.Flow)),
+    "{!t : v}\n",
+  )
+  for t in [": v\n", "&a : v\n", "{: v}\n", "!t : v\n", "{!t : v}\n"]
+    assertEq(yaml.load(t).ok.get.size, 1)
+
+@test("an empty value in a flow mapping is written as nothing, and in a flow sequence quoted")
+emptyFlowValues()
+  val nul = scalarNode("", yaml.nullTag)
+  assertEq(dumped(mapNode([(scalarNode("a"), nul)], CollectionStyle.Flow)), "{a: }\n")
+  assertEq(dumped(seqNode([nul], CollectionStyle.Flow)), "[!!null '']\n")
+  assertEq(
+    emitted(
+      [
+        EventKind.SequenceStart(None, None, CollectionStyle.Flow),
+        plainEvent(""),
+        EventKind.SequenceEnd,
+      ]
+    ),
+    "['']\n",
+  )
+
+// --- collections ---
+
+@test("collections are written in their own style, nested blocks indented and compact in sequences")
+collectionStyles()
+  val inner = mapNode(
+    [
+      (scalarNode("x"), scalarNode("1", yaml.intTag)),
+      (scalarNode("y"), seqNode([scalarNode("a"), scalarNode("b")])),
+    ]
+  )
+  val doc = mapNode(
+    [
+      (scalarNode("top"), inner),
+      (scalarNode("list"), seqNode([inner, seqNode([scalarNode("c")])])),
+      (scalarNode("flow"), seqNode([scalarNode("a"), inner], CollectionStyle.Flow)),
+    ]
+  )
+  assertEq(
+    dumped(doc),
+    "top:\n  x: 1\n  y:\n    - a\n    - b\nlist:\n  - x: 1\n    y:\n      - a\n      - b\n  - - c\nflow: [a, {x: 1, y: [a, b]}]\n",
+  )
+  assertEq(
+    dumped(doc, DumpOptions(indent = 4)),
+    "top:\n    x: 1\n    y:\n        - a\n        - b\nlist:\n    -   x: 1\n        y:\n            - a\n            - b\n    -   - c\nflow: [a, {x: 1, y: [a, b]}]\n",
+  )
+  assertEq(
+    dumped(doc, DumpOptions(collections = Some(CollectionStyle.Flow))),
+    "{top: {x: 1, y: [a, b]}, list: [{x: 1, y: [a, b]}, [c]], flow: [a, {x: 1, y: [a, b]}]}\n",
+  )
+  assertEq(
+    dumped(doc, DumpOptions(collections = Some(CollectionStyle.Block))),
+    "top:\n  x: 1\n  y:\n    - a\n    - b\nlist:\n  - x: 1\n    y:\n      - a\n      - b\n  - - c\nflow:\n  - a\n  - x: 1\n    y:\n      - a\n      - b\n",
+  )
+  for options in [
+    DumpOptions(),
+    DumpOptions(indent = 1),
+    DumpOptions(indent = 9),
+    DumpOptions(collections = Some(CollectionStyle.Flow)),
+  ]
+    assert(yaml.load(dumped(doc, options)).ok.get.equivalent(doc))
+
+@test("an empty collection is written in flow style, and a block collection inside a flow one too")
+emptyCollections()
+  assertEq(dumped(seqNode([])), "[]\n")
+  assertEq(dumped(mapNode([])), "{}\n")
+  assertEq(
+    dumped(mapNode([(scalarNode("a"), seqNode([])), (scalarNode("b"), mapNode([]))])),
+    "a: []\nb: {}\n",
+  )
+  assertEq(dumped(seqNode([seqNode([scalarNode("a")])], CollectionStyle.Flow)), "[[a]]\n")
+
+@test("long flow collections break between items past the width")
+flowWrapping()
+  val items = Vector.tabulate(12, i -> scalarNode(s"item$i"))
+  val text = dumped(
+    mapNode([(scalarNode("k"), seqNode(items, CollectionStyle.Flow))]),
+    DumpOptions(width = 20),
+  )
+  assertEq(
+    text,
+    "k: [item0, item1, item2,\n  item3, item4, item5,\n  item6, item7, item8,\n  item9, item10, item11]\n",
+  )
+  assertEq(yaml.load(text).ok.get("k").size, 12)
+
+@test("a tree nested deeper than recursion could go is dumped")
+deepTree()
+  var n = scalarNode("x")
+  var flow = scalarNode("x")
+  var k = 0
+  while k < 20000
+    n = seqNode([n])
+    flow = seqNode([flow], CollectionStyle.Flow)
+    k += 1
+  val text = dumped(n)
+  assert(text.endsWith("- x\n"))
+  assertEq(dumped(flow, DumpOptions(width = 0)), "[".repeat(20000) + "x" + "]".repeat(20000) + "\n")
+  assert(yaml.load(text).isOk)
+
+// --- tags ---
+
+@test("tags are written short with !! and !, and verbatim where no handle fits")
+tagForms()
+  assertEq(dumped(seqNode([scalarNode("a", "tag:yaml.org,2002:binary")])), "- !!binary a\n")
+  assertEq(dumped(scalarNode("a", "!local")), "!local a\n")
+  assertEq(
+    dumped(scalarNode("a", "tag:example.com,2000:app/x")),
+    "!<tag:example.com,2000:app/x> a\n",
+  )
+  assertEq(
+    dumped(Node(NodeKind.Sequence([], CollectionStyle.Block), "!bag", None, here, here)),
+    "!bag []\n",
+  )
+  assertEq(
+    dumped(
+      Node(NodeKind.Mapping([], CollectionStyle.Block), "tag:yaml.org,2002:set", None, here, here)
+    ),
+    "!!set {}\n",
+  )
+
+@test("a tag's characters a shorthand cannot hold are written as % escapes, which read back")
+tagEscapes()
+  for t in [
+    "!a b",
+    "!a!b",
+    "!a,b",
+    "!a{b}",
+    "!é",
+    "!a%b",
+    "tag:yaml.org,2002:a b",
+    "tag:x y",
+    "tag:a>b",
+    "!<a>",
+  ]
+    val text = dumped(scalarNode("v", t))
+    assertEq(yaml.load(text).ok.get.tag, t)
+  assertEq(dumped(scalarNode("v", "!a b")), "!a%20b v\n")
+  assertEq(dumped(scalarNode("v", "!a!b")), "!a%21b v\n")
+  assertEq(dumped(scalarNode("v", "tag:x y")), "!<tag:x%20y> v\n")
+
+@test("a %TAG directive's handle is used for the tags under its prefix, the longest prefix first")
+tagDirectives()
+  val tags = [
+    TagDirective("!e!", "tag:example.com,2000:"),
+    TagDirective("!f!", "tag:example.com,2000:app/"),
+  ]
+  val root = seqNode(
+    [
+      scalarNode("a", "tag:example.com,2000:x"),
+      scalarNode("b", "tag:example.com,2000:app/y"),
+      scalarNode("c", "tag:yaml.org,2002:binary"),
+    ]
+  )
+  val doc = Document(root, None, tags, false, false, here, here)
+  val text = yaml.dumpDocuments([doc]).ok.get
+  assertEq(
+    text,
+    "%TAG !e! tag:example.com,2000:\n%TAG !f! tag:example.com,2000:app/\n---\n- !e!x a\n- !f!y b\n- !!binary c\n",
+  )
+  val again = yaml.documents(text).ok.get(0)
+  assertEq(again.tags, tags)
+  assertEq(again.root(1).tag, "tag:example.com,2000:app/y")
+
+@test("a %TAG directive that takes over ! or !! makes the default handle unavailable")
+tagDirectivesOverride()
+  val doc = Document(
+    seqNode([scalarNode("a", "!x"), scalarNode("b", "tag:yaml.org,2002:binary")]),
+    None,
+    [TagDirective("!", "tag:o:"), TagDirective("!!", "tag:p:")],
+    false,
+    false,
+    here,
+    here,
+  )
+  val text = yaml.dumpDocuments([doc]).ok.get
+  assertEq(text, "%TAG ! tag:o:\n%TAG !! tag:p:\n---\n- !<!x> a\n- !<tag:yaml.org,2002:binary> b\n")
+  assertEq(yaml.documents(text).ok.get(0).root(0).tag, "!x")
+
+@test("an event's non-specific tag ! is written as !")
+nonSpecificTag()
+  assertEq(emitted([EventKind.Scalar(None, Some("!"), "a", ScalarStyle.Plain)]), "! a\n")
+  assertEq(
+    emitted(
+      [
+        EventKind.SequenceStart(None, Some("!"), CollectionStyle.Block),
+        plainEvent("a"),
+        EventKind.SequenceEnd,
+      ]
+    ),
+    "!\n- a\n",
+  )
+
+// --- anchors and aliases ---
+
+@test("a node shared in a loaded tree is written once with its anchor and then as aliases")
+sharedNodes()
+  val tree = yaml.load("a: &x {b: 1}\nc: *x\nd: [*x, *x]").ok.get
+  assertEq(dumped(tree), "a: &x {b: 1}\nc: *x\nd: [*x, *x]\n")
+  val again = yaml.load(dumped(tree)).ok.get
+  assertEq(again("d")(0), again("a"))
+
+@test("an anchor named again names the later node, and its alias is written after it")
+redefinedAnchors()
+  val tree = yaml.load("[&a x, &a y, *a, [&a z], *a]").ok.get
+  assertEq(dumped(tree), "[&a x, &a y, *a, [&a z], *a]\n")
+  val outer = yaml.load("&a [&a x, *a]").ok.get
+  assertEq(dumped(outer), "&a [&a x, *a]\n")
+
+@test(
+  "a built node given an anchor is written with it, and an equal one with the same anchor as an alias"
+)
+builtAnchors()
+  val shared = withAnchor(scalarNode("v"), "s")
+  assertEq(dumped(seqNode([shared, shared, scalarNode("v")])), "- &s v\n- *s\n- v\n")
+  val other = withAnchor(scalarNode("w"), "s")
+  assertEq(dumped(seqNode([shared, other, shared])), "- &s v\n- &s w\n- &s v\n")
+  // Inside its own collection a node with the anchor is written again, not as an alias.
+  val inner = withAnchor(scalarNode("v"), "s")
+  assertEq(dumped(withAnchor(seqNode([inner, inner]), "s")), "&s\n- &s v\n- *s\n")
+
+@test("an alias key is written with a space before its `:`")
+aliasKeys()
+  val tree = yaml.load("- &a k\n- *a : v").ok.get
+  assertEq(dumped(tree), "- &a k\n- *a : v\n")
+  assertEq(yaml.load(dumped(tree)).ok.get(1)("k").text, Some("v"))
+
+@test("an anchor name that cannot be written is an error")
+badAnchors()
+  for name in ["", "a b", "a,b", "a[", "a}", "a\tb", "a\nb", "\u{feff}", "\u{1}"]
+    assert(dumpError(withAnchor(scalarNode("v"), name)).contains("is not an anchor name"))
+  assertEq(dumped(withAnchor(scalarNode("v"), "a:b")), "&a:b v\n")
+
+@test("anchors and aliases are kept the same per document, and start again in the next")
+anchorsPerDocument()
+  val shared = withAnchor(scalarNode("v"), "s")
+  assertEq(
+    yaml.dumpAll([seqNode([shared, shared]), seqNode([shared])]).ok.get,
+    "- &s v\n- *s\n---\n- &s v\n",
+  )
+
+// --- documents ---
+
+@test("documents after the first are started with ---, and markers are written where asked")
+documentMarkers()
+  assertEq(yaml.dumpAll([scalarNode("a"), scalarNode("b")]).ok.get, "a\n--- b\n")
+  assertEq(yaml.dumpAll([]).ok.get, "")
+  assertEq(dumped(scalarNode("a"), DumpOptions(explicitStart = true)), "--- a\n")
+  assertEq(dumped(scalarNode("a"), DumpOptions(explicitEnd = true)), "a\n...\n")
+  assertEq(
+    yaml.dumpAll([scalarNode("a"), scalarNode("b")], DumpOptions(explicitEnd = true)).ok.get,
+    "a\n...\nb\n...\n",
+  )
+  assertEq(
+    dumped(mapNode([(scalarNode("a"), scalarNode("b"))]), DumpOptions(explicitStart = true)),
+    "---\na: b\n",
+  )
+  assertEq(
+    yaml.dumpAll([scalarNode("", yaml.nullTag), scalarNode("", yaml.nullTag)]).ok.get,
+    "---\n---\n",
+  )
+  assertEq(yaml.loadAll("---\n---\n").ok.get.length, 2)
+
+@test("a document's own markers and %YAML directive are kept, with ... before a directive")
+documentDirectives()
+  val a = Document(scalarNode("a"), Some("1.2"), [], true, false, here, here)
+  val b = Document(scalarNode("b"), Some("1.1"), [], false, true, here, here)
+  val text = yaml.dumpDocuments([a, b]).ok.get
+  assertEq(text, "%YAML 1.2\n--- a\n...\n%YAML 1.1\n--- b\n...\n")
+  val again = yaml.documents(text).ok.get
+  assertEq(again.map(d -> d.version), [Some("1.2"), Some("1.1")])
+  assertEq(again.map(d -> d.explicitEnd), [true, true])
+
+@test("a document after one ended by ... may start without ---")
+bareAfterEnd()
+  val a = Document(scalarNode("a"), None, [], false, true, here, here)
+  val b = Document(scalarNode("b"), None, [], false, false, here, here)
+  assertEq(yaml.dumpDocuments([a, b]).ok.get, "a\n...\nb\n")
+
+@test(
+  "a document's root with properties starts the document, before a block collection on the next line"
+)
+rootProperties()
+  val root = withAnchor(mapNode([(scalarNode("a"), scalarNode("b"))]), "r")
+  assertEq(dumped(root), "&r\na: b\n")
+  assertEq(yaml.load("&r\na: b\n").ok.get.anchor, Some("r"))
+  val tagged = Node(
+    NodeKind.Mapping([(scalarNode("a"), scalarNode("", yaml.nullTag))], CollectionStyle.Block),
+    "tag:yaml.org,2002:set",
+    None,
+    here,
+    here,
+  )
+  assertEq(dumped(tagged), "!!set\na:\n")
+
+// --- the event-stream emitter ---
+
+@test("an event-stream emitter writes each event as it comes and gives the text at the end")
+emitterStreaming()
+  val e = Emitter()
+  assertEq(e.emit(EventKind.StreamStart).isOk, true)
+  assertEq(e.emit(EventKind.DocumentStart(false, None, [])).isOk, true)
+  assertEq(e.emit(EventKind.MappingStart(None, None, CollectionStyle.Block)).isOk, true)
+  assertEq(e.emit(plainEvent("a")).isOk, true)
+  assertEq(e.emit(EventKind.Scalar(Some("x"), None, "b c", ScalarStyle.DoubleQuoted)).isOk, true)
+  assertEq(e.emit(EventKind.Alias("x")).isOk, true)
+  assertEq(e.emit(EventKind.Scalar(None, Some(yaml.intTag), "1", ScalarStyle.Plain)).isOk, true)
+  assertEq(e.emit(EventKind.MappingEnd).isOk, true)
+  assertEq(e.emit(EventKind.DocumentEnd(false)).isOk, true)
+  assertEq(e.finished, false)
+  assertEq(e.emit(EventKind.StreamEnd).isOk, true)
+  assertEq(e.finished, true)
+  assertEq(e.text, "a: &x \"b c\"\n*x : !!int 1\n")
+
+@test("an event where the stream cannot have it is an error, and every later call returns it")
+emitterOrder()
+  val doc = EventKind.DocumentStart(false, None, [])
+  val cases: Vector[(Vector[EventKind], string)] = [
+    ([doc], "expected the start of the stream"),
+    (
+      [EventKind.StreamStart, plainEvent("a")],
+      "expected the start of a document or the end of the stream",
+    ),
+    ([EventKind.StreamStart, doc, EventKind.DocumentEnd(false)], "expected a node"),
+    ([EventKind.StreamStart, doc, EventKind.MappingEnd], "expected a node"),
+    (
+      [EventKind.StreamStart, doc, plainEvent("a"), plainEvent("b")],
+      "expected the end of the document",
+    ),
+    (
+      [EventKind.StreamStart, EventKind.StreamEnd, EventKind.StreamEnd],
+      "no event may follow the end of the stream",
+    ),
+    (
+      [
+        EventKind.StreamStart,
+        doc,
+        EventKind.SequenceStart(None, None, CollectionStyle.Block),
+        EventKind.DocumentEnd(false),
+        EventKind.StreamEnd,
+      ],
+      "expected a node",
+    ),
+  ]
+  for (events, message) in cases
+    val e = Emitter()
+    var error = ""
+    // The end of the stream lets every event waiting for the ones after it be written.
+    for k in events ++ [EventKind.StreamEnd]
+      if e.emit(k) is Err(err)
+        if error == "" then error = err.message
+    assertEq(error, message)
+    // The error sticks.
+    assertEq(e.emit(EventKind.StreamEnd).isErr, true)
+
+@test("an event stream that does not end is an error from emitEvents")
+emitEventsUnfinished()
+  assertEq(yaml.emitEvents([EventKind.StreamStart]).isErr, true)
+  assertEq(yaml.emitEvents([]).isErr, true)
+  assertEq(yaml.emitEvents([EventKind.StreamStart, EventKind.StreamEnd]).ok.get, "")
+
+@test("a bad version, tag handle, repeated handle or empty tag is an error")
+emitterBadDirectives()
+  for (version, tags) in [
+    (Some("1"), Vector.empty[TagDirective]()),
+    (Some("1.2a"), Vector.empty[TagDirective]()),
+    (Some("a.b"), Vector.empty[TagDirective]()),
+    (None, [TagDirective("e", "x")]),
+    (None, [TagDirective("!e", "x")]),
+    (None, [TagDirective("!e e!", "x")]),
+    (None, [TagDirective("!e!", "")]),
+    (None, [TagDirective("!e!", "x"), TagDirective("!e!", "y")]),
+  ]
+    val events = [
+      EventKind.StreamStart,
+      EventKind.DocumentStart(false, version, tags),
+      plainEvent("a"),
+      EventKind.DocumentEnd(false),
+      EventKind.StreamEnd,
+    ]
+    assertEq(yaml.emitEvents(events).isErr, true)
+  assertEq(
+    emitted(
+      [EventKind.Scalar(None, Some(""), "a", ScalarStyle.Plain)]
+    ).startsWith("error: a tag may not be empty"),
+    true,
+  )
+
+@test("an indentation outside 1 to 9 is an error")
+badIndent()
+  assertEq(
+    dumpError(scalarNode("a"), DumpOptions(indent = 0)),
+    "the indentation must be 1 to 9, not 0 at line 1, column 1",
+  )
+  assertEq(
+    dumpError(
+      scalarNode("a"),
+      DumpOptions(indent = 10),
+    ).startsWith("the indentation must be 1 to 9"),
+    true,
+  )
+
+@test("an event's plain scalar is written plain even where it reads as another type")
+eventsKeepPlain()
+  assertEq(emitted([plainEvent("true")]), "true\n")
+  assertEq(emitted([plainEvent("")]), "---\n")
+  assertEq(emitted([plainEvent(" a")]), "' a'\n")
+  assertEq(
+    emitted([EventKind.Scalar(None, Some(yaml.strTag), "true", ScalarStyle.Plain)]),
+    "!!str true\n",
+  )
+
+// --- every string, every place ---
+
+// The characters the exhaustive test builds strings from: each one a style rule turns on.
+val trickyChars: Vector[char] = [
+  ' ', '\n', ':', '#', '-', '\t', '\'', '"', 'a', '\u{0}', ',', '[', '?', '!', '\r', '.'
+]
+
+// Every string of `trickyChars` up to `length` characters.
+allStrings(length: int) -> Vector[string]
+  val out = Buffer[string]()
+  out.addOne("")
+  var level = [""]
+  var k = 0
+  while k < length
+    val next = Buffer[string]()
+    for s in level
+      for c in trickyChars
+        next.addOne(s + c.toString())
+    out.addAll(next)
+    level = next.toVector
+    k += 1
+  out.toVector
+
+// The places a string can be written in a tree, each with where to find it again.
+placed(s: Node) -> Vector[(Node, (Node) -> Node)]
+  val other = scalarNode("x")
+  [
+    (s, n -> n),
+    (seqNode([s]), n -> n(0)),
+    (mapNode([(other, s)]), n -> n("x")),
+    (mapNode([(s, other)]), n -> n.keys(0)),
+    (seqNode([s, other], CollectionStyle.Flow), n -> n(0)),
+    (mapNode([(s, s)], CollectionStyle.Flow), n -> n.keys(0)),
+    (mapNode([(other, s)], CollectionStyle.Flow), n -> n("x")),
+    (seqNode([seqNode([s])]), n -> n(0)(0)),
+  ]
+
+@test(
+  "every string of up to three tricky characters, in every style and place, reads back as itself"
+)
+everyString()
+  val styles = [
+    ScalarStyle.Plain,
+    ScalarStyle.SingleQuoted,
+    ScalarStyle.DoubleQuoted,
+    ScalarStyle.Literal,
+    ScalarStyle.Folded,
+  ]
+  val widths = [DumpOptions(), DumpOptions(width = 1, indent = 1)]
+  var failures = 0
+  var checked = 0
+  for s in allStrings(3)
+    for style in styles
+      for (tree, find) in placed(scalarNode(s, style = style))
+        for options in widths
+          checked += 1
+          val text = dumped(tree, options)
+          val back = yaml.load(text) match
+            Ok(n) -> Some(find(n))
+            Err(_) -> None
+          val ok = back match
+            Some(b) -> b.tag == yaml.strTag && b.text == Some(s)
+            None -> false
+          if !ok
+            failures += 1
+            if failures <= 10 then println(s"${escaped(s)} as $style: ${escaped(text)}")
+  assert(checked > 300000)
+  assertEq(failures, 0)
+
+@test("every string of up to three tricky characters as an event's scalar reads back as itself")
+everyStringEvent()
+  val styles = [
+    ScalarStyle.Plain,
+    ScalarStyle.SingleQuoted,
+    ScalarStyle.DoubleQuoted,
+    ScalarStyle.Literal,
+    ScalarStyle.Folded,
+  ]
+  var failures = 0
+  for s in allStrings(3)
+    for style in styles
+      val e = EventKind.Scalar(None, None, s, style)
+      for root in [
+        [e],
+        [EventKind.MappingStart(None, None, CollectionStyle.Block), e, e, EventKind.MappingEnd],
+        [EventKind.SequenceStart(None, None, CollectionStyle.Flow), e, EventKind.SequenceEnd],
+      ]
+        val text = emitted(root)
+        val ok = yaml.events(text) match
+          Ok(es) -> es.forall(x -> x.kind match
+            EventKind.Scalar(_, _, v, _) -> v == s
+            _ -> true
+          )
+          Err(_) -> false
+        if !ok
+          failures += 1
+          if failures <= 10 then println(s"${escaped(s)} as $style: ${escaped(text)}")
+  assertEq(failures, 0)
+
+// A pseudo-random generator, so the longer strings are the same on every run.
+class Lcg(seed: long)
+  private var state = seed
+
+  next(bound: int) -> int
+    state = state *% long(6364136223846793005) +% long(1442695040888963407)
+    int((state >>> 33) % long(bound))
+
+@test(
+  "longer random strings of tricky characters and words, in every style and place, read back as themselves"
+)
+randomStrings()
+  val rng = Lcg(42)
+  val pieces = trickyChars.map(c -> c.toString()) ++ [
+    "word",
+    "  ",
+    "\n\n",
+    ": ",
+    " #",
+    "---",
+    "...",
+    "é",
+    "\u{85}",
+    "\u{2028}",
+    "\u{feff}",
+  ]
+  val styles = [
+    ScalarStyle.Plain,
+    ScalarStyle.SingleQuoted,
+    ScalarStyle.DoubleQuoted,
+    ScalarStyle.Literal,
+    ScalarStyle.Folded,
+  ]
+  var failures = 0
+  var k = 0
+  while k < 3000
+    val out = StringWriter()
+    val n = 1 + rng.next(14)
+    var j = 0
+    while j < n
+      out.write(pieces(rng.next(pieces.length)))
+      j += 1
+    val s = out.text
+    val style = styles(rng.next(styles.length))
+    val options = DumpOptions(width = rng.next(12), indent = 1 + rng.next(9))
+    for (tree, find) in placed(scalarNode(s, style = style))
+      val text = dumped(tree, options)
+      val ok = yaml.load(text) match
+        Ok(b) -> find(b).text == Some(s)
+        Err(_) -> false
+      if !ok
+        failures += 1
+        if failures <= 10 then println(s"${escaped(s)} as $style: ${escaped(text)}")
+    k += 1
+  assertEq(failures, 0)

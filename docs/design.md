@@ -34,8 +34,10 @@ text ─► reader ─► scanner ─► tokens ─► parser ─► events ─�
   into shared nodes, every tag through the schema, and checking that keys are unique. See
   [The node tree](#the-node-tree).
 - **Schema** (`schema.avin`): the failsafe, JSON and core schemas of chapter 10.
-- **Emitter, typed decoding**: later stages. The emitter writes events back to text; typed decoding
-  reads a program's own types from a node tree as the json package does.
+- **Emitter** (`emitter.avin`): writes events, or a node tree turned into events, back to text. See
+  [The emitter](#the-emitter).
+- **Typed decoding**: a later stage, reading a program's own types from a node tree as the json
+  package does.
 
 ### Hand-written, not combinators
 
@@ -184,6 +186,96 @@ same value of it (`1` and `0x1` are one `!!int`, `~` and the empty scalar one `!
 any order; style, anchors and marks do not count. Each mapping keeps a set of its keys' canonical
 texts, so the check costs one hash lookup per key.
 
+## The emitter
+
+```
+data DumpOptions(indent: int = 2, width: int = 80, collections: Option[CollectionStyle] = None,
+                 explicitStart: bool = false, explicitEnd: bool = false, schema: Schema = Core)
+```
+
+The API:
+
+- `dump(node, options) -> Result[string, YamlError]`: one document; `dumpAll(nodes, options)`: one
+  document per node; `dumpDocuments(docs, options)`: each `Document` with its `%YAML` and `%TAG`
+  directives and its markers.
+- `emitEvents(events: Vector[EventKind], options) -> Result[string, YamlError]`: an event stream
+  from `StreamStart` to `StreamEnd`.
+- `Emitter(options)` with `emit(kind: EventKind) -> Result[unit, YamlError]`, `text` and
+  `finished`: the event-stream emitter the others are built on. An event out of the order a stream
+  has is an error, which every later call returns too.
+
+The options: `indent` (1 to 9) is the indentation of each block level and of a block scalar's
+content; `width` is the column a scalar is folded before, at a space, where its style can fold (0
+never folds); `collections` writes every collection in one style instead of each in its own;
+`explicitStart`/`explicitEnd` put `---`/`...` on every document; `schema` is the schema a tree is
+written for.
+
+**How it writes.** The emitter is a state machine over the events, the classic emitter's design,
+with a few events of lookahead: whether a collection is empty (it is written `[]` or `{}`), whether a
+key fits on one line, whether a document's root is an empty scalar (only `---` shows it is there).
+Block collections are indented by `indent` at every level, a sequence inside a mapping too, and a
+collection inside a sequence starts on the `-` line (`- a: 1`, `- - x`). A key is written implicitly
+(`key: value`) where it is an alias, an empty collection, or a scalar of one line, not a block
+scalar, at most 128 characters; any other key takes `?`. A collection inside a flow collection, and
+an empty one, is written in flow style whatever is asked. Flow collections break between items past
+the width.
+
+**Scalar styles.** A scalar is written in the style asked for (its event's or node's) where that
+style writes its text unchanged in that place, and otherwise in the first of literal (text of
+several lines, in block context and not as a key), single-quoted and double-quoted that does:
+
+- **Plain** only where the text reads back as the same characters: not empty (an empty plain
+  scalar is written as nothing, so only where a value or a mapping key may be left out, never as a
+  flow sequence's item), no leading or trailing blank or line break, no character only a
+  double-quoted scalar holds, not starting with an indicator (`-`, `?`, `:` only before a
+  character a plain scalar may hold), not starting with `---` or `...` and a blank, no `: ` or a `:`
+  at the end (but a key's last `:` is followed by the value indicator, so `a:: b` is a key `a:`), no
+  ` #`, and in flow context no flow indicator and no `:` before one. Text of several lines is plain
+  only with no blank beside a line break and no line that would start as a comment or an entry, and
+  never as an implicit key.
+- **Single-quoted** for any printable text, its `'` doubled, unless a blank stands beside a line
+  break (folding would drop it).
+- **Double-quoted** for anything, with escapes: `\0 \a \b \t \n \v \f \r \e \" \\`, `\N \L \P` for
+  U+0085, U+2028 and U+2029, `\xXX`, `\uXXXX` or `\UXXXXXXXX` for every other non-printable
+  character and the byte-order mark. A carriage return or a non-printable character forces it.
+- **Literal and folded** blocks for any printable text in block context, not as an implicit key.
+  The chomping indicator is `-` where the text does not end with a line break, none where it ends
+  with one, `+` where it ends with more or is only line breaks; the indentation indicator, equal to
+  `indent`, is written where the first line begins with a space or is empty. A folded block writes
+  each line break of the text as an empty line between lines that do not begin with a blank, and
+  keeps the breaks around a line that does.
+
+A line of a plain, single-quoted, double-quoted or folded scalar is folded at a space between two
+characters that are not blanks, where writing the next word would pass the width, so no line passes
+it unless a word alone does; never inside a run of spaces in plain and single-quoted text, never in
+an implicit key, and never before a word that would start the line as an indicator or a comment.
+Double quotes fold inside a run of spaces too, escaping the space that starts the next line (`\ `).
+
+**Tags.** A tag is written short where a handle's prefix starts it (the longest such: the
+document's `%TAG` handles, then `!!` for `tag:yaml.org,2002:` and `!` for local tags, each unless
+the document takes the handle over), its other characters `%`-escaped, and verbatim (`!<…>`)
+otherwise. An event's tag is always written and an event's scalar with no tag never has one, so the
+emitter changes no event's tag; a plain scalar it had to quote reads back as a string.
+
+**Trees.** `dump` turns the tree into events with a stack, not recursion, so a tree as deep as any
+text is written. A node's anchor is written as it carries it. A scalar is plain and untagged where
+its text, read plain under `options.schema`, takes its tag (`12` for an `!!int`); otherwise a string
+is quoted and any other scalar keeps its tag (`'12'`, `!!float 12`, `!point 1 2`). Under JSON
+every string is quoted. A plain string of several lines is written as a literal block. A
+collection's tag is left out where it is `!!seq` or `!!map`.
+
+**Aliases.** A node is an immutable value with no identity, so the tree does not record sharing as
+pointers; it records it as the anchor: an alias composes to the very node its anchor named, anchor
+and marks included. `dump` writes a node whose anchor last named an equal node (`==`, marks
+included) as an alias of it, and otherwise writes the node with its anchor, so a loaded tree is
+written with the same anchors and aliases it was read with. As in the composer, an anchor names
+nothing while its own collection is open, and anchors start again in each document.
+
+**Documents.** The first document, and a document after one that ended with `...`, starts without
+`---` unless it has directives, asks for the marker, or its root is an empty plain scalar; every
+other document starts with `---`. Directives after a document that did not end with `...` get a
+`...` first, as they must.
+
 ## Positions and errors
 
 `Mark(offset, line, column)`: the offset in characters from the start of the text, counted from
@@ -233,7 +325,7 @@ vendored under `tests/suite/` with its `LICENSE`: for each case only `in.yaml`, 
 (`+STR`, `+DOC ---`, `+MAP {} &a <tag>`, `=VAL :plain`, `=ALI *a`, …) and compares them with
 `test.event`; a case with `error` must fail.
 
-**All 402 cases pass** (307 that must parse, 95 that must fail). There are no pinned failures.
+**All 402 cases pass** (308 that must parse, 94 that must fail). There are no pinned failures.
 
 Each case's `in.json`, where the suite gives one, is vendored too. `tests/compose_suite.avin` loads
 every case that must parse and compares each document's tree, read as JSON (null, booleans, numbers
@@ -242,3 +334,13 @@ parse also composes, but two: `2JQS` (two empty keys) and `X38W` (the alias key 
 again) are valid event streams whose mappings repeat a key, which 1.2 forbids of a node tree, and
 the test requires their duplicate-key error. Every prefix of every case composes or fails without a
 trap.
+
+`tests/emit_suite.avin` writes every case that must parse back to text from its events (with the
+default options, narrow widths and indentations, every collection forced to block or to flow, and
+every marker) and from its documents (under each schema), reads the text again, and requires the
+same events, scalar styles included, and the same trees, anchors and aliases included, with a plain
+scalar allowed to come back quoted where a tree needs it. Every prefix of every case's text that
+parses round-trips the same way, and every prefix of each case's events, and the events with any one
+left out, fail without a trap. `tests/emit/styles.avin` pins each style rule, and writes every
+string of up to three characters of a set that turns each rule on, and random longer ones, in every
+style and place, requiring each to read back as itself.

@@ -29,3 +29,8 @@ readmeEvents()
     shown.toVector,
     ["11 events", "the text ended inside a flow collection at line 1, column 9"],
   )
+
+@test("the README's writing example dumps the tree in its styles, the shared list as an alias")
+readmeDump()
+  val doc = yaml.load("a: &x [1, 'true', \"two\\nlines\"]\nb: *x").ok.get
+  assertEq(yaml.dump(doc).ok.get, "a: &x [1, 'true', \"two\\nlines\"]\nb: *x\n")
