@@ -1,0 +1,489 @@
+module dev.avinlang.yaml
+
+// Reading and writing a program's own types. `derives YamlEncoder` and `derives YamlDecoder` give a
+// data type or a class an encoder and a decoder written for its own fields: a value is a mapping of
+// its fields, by name, and a value of a type of several variants also carries its variant's name
+// under a discriminator key written first. Decoding reads a node tree, so a value is read from a
+// document after it is loaded, aliases included, and an error names the path to the node at fault
+// and the node's line and column.
+
+// A value that writes itself as a YAML node. With `omitNone`, every field holding `None` is left out
+// of the mapping, as if each were marked `@YamlOmitNone`. `isYamlNone` is whether the value is an
+// `Option`'s `None`.
+trait YamlEncoder
+  encode(omitNone: bool) -> Node
+  isYamlNone() -> bool = false
+
+// A value read from a YAML node. The value of a field absent from the input is the core's `Missable`
+// answer for its type, the one every format's decoder shares: `Some(None)` for an `Option`, and
+// otherwise `None`, an absence that is an error.
+trait YamlDecoder: Missable
+  static decode(node: Node) -> Result[Self, YamlError]
+
+// A field's or a variant's name in YAML, in place of its name in the program.
+data YamlKey(name: string)
+impl Annotation for YamlKey
+
+// The discriminator key of a type of several variants, in place of `type`.
+data YamlTag(key: string)
+impl Annotation for YamlTag
+
+// A field never written, and skipped where the input has it: a decoded value takes the field's
+// default.
+object YamlOmit: Annotation
+
+// A field left out of the mapping where its value is `None`, rather than written as `null`; any other
+// value is written. A field absent from the input is `None` whether or not it is marked.
+object YamlOmitNone: Annotation
+
+// The YAML text of `value` as one document, written by `dump` with `options`. With `omitNone`, every
+// field holding `None` is left out, as if each were marked `@YamlOmitNone`; a `None` that is not a
+// field, such as a sequence's item, is still `null`. The only error is one of `options`.
+encode[A: YamlEncoder](
+    value: A,
+    options: DumpOptions = DumpOptions(),
+    omitNone: bool = false,
+) -> Result[string, YamlError] = dump(value.encode(omitNone), options)
+
+// The YAML text of a stream with one document for each of `values`.
+encodeAll[A: YamlEncoder](
+    values: Vector[A],
+    options: DumpOptions = DumpOptions(),
+    omitNone: bool = false,
+) -> Result[string, YamlError] = dumpAll(values.map(v -> v.encode(omitNone)), options)
+
+// The node tree that `encode` writes `value` as. Its nodes have the mark `Mark(0, 0, 0)`.
+toTree[A: YamlEncoder](value: A, omitNone: bool = false) -> Node = value.encode(omitNone)
+
+// The value of type `A` that the single document `text` holds, loaded with `options`, or the first
+// thing wrong: an error of loading with its line and column, or an error of decoding whose path names
+// the node at fault, with that node's line and column.
+decode[A: YamlDecoder](text: string, options: LoadOptions = LoadOptions()) -> Result[A, YamlError] =
+  A.decode(load(text, options)?)
+
+// The value of type `A` that each document of the stream `text` holds.
+decodeAll[A: YamlDecoder](
+    text: string,
+    options: LoadOptions = LoadOptions(),
+) -> Result[Vector[A], YamlError]
+  val out = Buffer[A]()
+  for root in loadAll(text, options)?
+    out.addOne(A.decode(root)?)
+  Ok(out.toVector)
+
+// The value of type `A` that the node `tree` holds, which may be part of a larger tree, such as one
+// entry of a document; an error's path begins at `tree`.
+decode[A: YamlDecoder](tree: Node) -> Result[A, YamlError] = A.decode(tree)
+
+private keyOf(f: FieldShape) -> string = f.annotation[YamlKey]().map(k -> k.name).getOrElse(f.name)
+
+private nameOf(
+    v: VariantShape
+) -> string = v.annotation[YamlKey]().map(k -> k.name).getOrElse(v.name)
+
+private tagOf(t: TypeShape) -> string = t.annotation[YamlTag]().map(
+  tag -> tag.key
+).getOrElse("type")
+
+// Where a node made by an encoder is: nowhere in any text.
+private val nowhere = Mark(0, 0, 0)
+
+private scalarNode(value: string, tag: string) -> Node = Node(
+  NodeKind.Scalar(value, ScalarStyle.Plain),
+  tag,
+  None,
+  nowhere,
+  nowhere,
+)
+
+private sequenceNode(items: Vector[Node]) -> Node = Node(
+  NodeKind.Sequence(items, CollectionStyle.Block),
+  seqTag,
+  None,
+  nowhere,
+  nowhere,
+)
+
+private mappingNode(entries: Vector[(Node, Node)]) -> Node = Node(
+  NodeKind.Mapping(entries, CollectionStyle.Block),
+  mapTag,
+  None,
+  nowhere,
+  nowhere,
+)
+
+private stringNode(value: string) -> Node = scalarNode(value, strTag)
+
+private val nullNode: Node = scalarNode("null", nullTag)
+
+// What a node is, as an error names it: `a string`, `an int`, `null`, `a sequence`, or for a tag no
+// schema has, `a !point scalar`.
+private kindOf(node: Node) -> string
+  val t = node.tag
+  if t == strTag then return "a string"
+  if t == intTag then return "an int"
+  if t == floatTag then return "a float"
+  if t == boolTag then return "a bool"
+  if t == nullTag then return "null"
+  if t == seqTag then return "a sequence"
+  if t == mapTag then return "a mapping"
+  val form = node.kind match
+    Scalar(_, _) -> "scalar"
+    Sequence(_, _) -> "sequence"
+    Mapping(_, _) -> "mapping"
+  s"a ${shortTag(t)} $form"
+
+// The error for a node of the wrong kind, at the node. A scalar another schema type took where a
+// string is wanted is told how to be one.
+private expected(what: string, found: Node) -> YamlError = YamlError(
+  s"expected $what, found ${kindOf(found)}",
+  found.start,
+)
+
+private outOfRange(what: string, found: Node) -> YamlError = YamlError(
+  s"the number ${found.text.getOrElse("")} is out of range for $what",
+  found.start,
+)
+
+// A key as a path step names it: a scalar's text, or a collection's flow-style text.
+private keyText(key: Node) -> string = key.text match
+  Some(t) -> t
+  None ->
+    val options = DumpOptions(collections = Some(CollectionStyle.Flow), width = 0)
+    dump(key, options).map(t -> t.stripTrailing).getOrElse("?")
+
+// The built-in types: a `bool` as `!!bool`, the integers as `!!int`, a `real` as `!!float` (read from
+// an `!!int` too), a string as `!!str`, a `Node` as itself. A scalar is read by the tag the schema
+// gave it, so `port: "80"` is not an int and `version: 1.10` is not a string.
+
+impl YamlEncoder for bool
+  encode(omitNone: bool) -> Node = scalarNode(if self then "true" else "false", boolTag)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for bool
+  static decode(node: Node) -> Result[bool, YamlError] = node.asBool match
+    Some(b) -> Ok(b)
+    None -> Err(expected("a bool", node))
+
+impl YamlEncoder for int
+  encode(omitNone: bool) -> Node = scalarNode(s"$self", intTag)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for int
+  static decode(node: Node) -> Result[int, YamlError]
+    if node.tag != intTag then return Err(expected("an int", node))
+    node.asInt match
+      Some(n) -> Ok(n)
+      None -> Err(outOfRange("an int", node))
+
+impl YamlEncoder for long
+  encode(omitNone: bool) -> Node = scalarNode(s"$self", intTag)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for long
+  static decode(node: Node) -> Result[long, YamlError]
+    if node.tag != intTag then return Err(expected("an int", node))
+    node.asLong match
+      Some(n) -> Ok(n)
+      None -> Err(outOfRange("a long", node))
+
+impl YamlEncoder for BigInt
+  encode(omitNone: bool) -> Node = scalarNode(self.toString(), intTag)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for BigInt
+  static decode(node: Node) -> Result[BigInt, YamlError] = node.asBigInt match
+    Some(n) -> Ok(n)
+    None -> Err(expected("an int", node))
+
+// A NaN and the infinities are `.nan`, `.inf` and `-.inf`; a whole number keeps a fraction, `3.0`, so
+// it reads back as a `!!float`.
+impl YamlEncoder for real
+  encode(omitNone: bool) -> Node = scalarNode(realText(self), floatTag)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for real
+  static decode(node: Node) -> Result[real, YamlError] = node.asReal match
+    Some(x) -> Ok(x)
+    None -> Err(expected("a float", node))
+
+private realText(x: real) -> string
+  if x.isNaN then return ".nan"
+  if x.isInfinite then return if x > 0.0 then ".inf" else "-.inf"
+  val t = s"$x"
+  if t.contains(".") || t.contains("e") || t.contains("E") then t else t + ".0"
+
+// A decimal is a `!!float` of its digits, read from a `!!float` other than `.inf` and `.nan`, or
+// from an `!!int`, exactly.
+impl YamlEncoder for BigDecimal
+  encode(omitNone: bool) -> Node = scalarNode(self.toString(), floatTag)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for BigDecimal
+  static decode(node: Node) -> Result[BigDecimal, YamlError]
+    if node.tag == intTag
+      if node.asBigInt is Some(n) then return Ok(BigDecimal.fromBigInt(n))
+    if node.tag == floatTag
+      if BigDecimal.parse(node.text.getOrElse("")) is Some(d) then return Ok(d)
+      return Err(
+        YamlError(s"the float ${node.text.getOrElse("")} is not a decimal number", node.start)
+      )
+    Err(expected("a decimal number", node))
+
+impl YamlEncoder for string
+  encode(omitNone: bool) -> Node = stringNode(self)
+  isYamlNone() -> bool = false
+
+impl YamlDecoder for string
+  static decode(node: Node) -> Result[string, YamlError] = node.asString match
+    Some(s) -> Ok(s)
+    None ->
+      val hint = if node.isScalar && !node.isNull then " (quote it to read it as a string)" else ""
+      Err(YamlError(s"expected a string, found ${kindOf(node)}$hint", node.start))
+
+impl YamlEncoder for Node
+  encode(omitNone: bool) -> Node = self
+
+impl YamlDecoder for Node
+  static decode(node: Node) -> Result[Node, YamlError] = Ok(node)
+
+impl Missable for Node
+
+// An `Option` is `null` when it is `None`, and its value otherwise; `null` (`~`, or a value left
+// out, as in `key:`) reads as `None`, and a field of an `Option` type absent from the input is `None`.
+impl[A: YamlEncoder] YamlEncoder for Option[A]
+  encode(omitNone: bool) -> Node = self match
+    Some(a) -> a.encode(omitNone)
+    None -> nullNode
+  override isYamlNone() -> bool = self is None
+
+impl[A: YamlDecoder] YamlDecoder for Option[A]
+  static decode(node: Node) -> Result[Option[A], YamlError] =
+    if node.isNull then Ok(None) else A.decode(node).map(a -> Some(a))
+
+// A vector and a list are sequences, the path of an error in an item naming its index.
+impl[A: YamlEncoder] YamlEncoder for Vector[A]
+  encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
+
+impl[A: YamlDecoder] YamlDecoder for Vector[A]
+  static decode(node: Node) -> Result[Vector[A], YamlError] = decodeItems[A](node)
+
+impl[A: YamlEncoder] YamlEncoder for List[A]
+  encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
+
+impl[A: YamlDecoder] YamlDecoder for List[A]
+  static decode(node: Node) -> Result[List[A], YamlError] = decodeItems[A](node).map(
+    items -> items.toList
+  )
+
+private encodeItems[A: YamlEncoder](items: Iterable[A], omitNone: bool) -> Node
+  val out = Buffer[Node]()
+  for a in items
+    out.addOne(a.encode(omitNone))
+  sequenceNode(out.toVector)
+
+private decodeItems[A: YamlDecoder](node: Node) -> Result[Vector[A], YamlError]
+  val items = node.asVector match
+    Some(items) -> items
+    None -> return Err(expected("a sequence", node))
+  val out = Buffer[A]()
+  for item in items
+    out.addOne(A.decode(item).mapErr(e -> e.atIndex(out.length))?)
+  Ok(out.toVector)
+
+// A set, a `Set`, a `HashSet` or a `TreeSet`, is a sequence of its items in the set's own order. It
+// reads from a sequence, where an item equal to one before it is an error at it, or from a `!!set`,
+// a mapping whose keys are the items and whose values are null.
+impl[A: YamlEncoder] YamlEncoder for Set[A]
+  encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
+  isYamlNone() -> bool = false
+
+impl[A: YamlDecoder] YamlDecoder for Set[A]
+  static decode(node: Node) -> Result[Set[A], YamlError] = decodeSet(node, Set.newBuilder[A]())
+
+impl[A: YamlEncoder] YamlEncoder for HashSet[A]
+  encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
+
+impl[A: YamlDecoder] YamlDecoder for HashSet[A]
+  static decode(node: Node) -> Result[HashSet[A], YamlError] = decodeSet(
+    node,
+    HashSet.newBuilder[A](),
+  )
+
+impl[A: YamlEncoder] YamlEncoder for TreeSet[A]
+  encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
+
+impl[A: YamlDecoder] YamlDecoder for TreeSet[A]
+  static decode(node: Node) -> Result[TreeSet[A], YamlError] = decodeSet(
+    node,
+    TreeSet.newBuilder[A](),
+  )
+
+private val setTag = "tag:yaml.org,2002:set"
+
+private decodeSet[A: YamlDecoder, S](node: Node, items: Builder[A, S]) -> Result[S, YamlError]
+  val nodes = node.kind match
+    Sequence(items, _) -> items
+    Mapping(entries, _) ->
+      if node.tag != setTag then return Err(expected("a sequence", node))
+      for (k, v) in entries
+        if !v.isNull then return Err(expected("null", v).inField(keyText(k)))
+      entries.map(e -> e.0)
+    _ -> return Err(expected("a sequence", node))
+  val seen = Buffer[Node]()
+  var i = 0
+  for item in nodes
+    val a = A.decode(item).mapErr(e -> e.atIndex(i))?
+    if seen.exists(s -> s.equivalent(item))
+      return Err(YamlError("this item is already in the set", item.start).atIndex(i))
+    seen.addOne(item)
+    items.addOne(a)
+    i += 1
+  Ok(items.result())
+
+// A map, a `Map`, a `HashMap` or a `TreeMap`, is a mapping of its entries in the map's own order.
+// Any type that encodes and decodes is a key, since a YAML key may be any node: `1: a` is an entry of
+// a `Map[int, string]`, and `[0, 1]: a` one of a `Map[Vector[int], string]`. Two keys of the input that
+// decode to one value keep the second's value. A value typed as the `Map` trait, as a map literal is,
+// is read as the map a literal of that type builds, a hash map.
+impl[K: YamlEncoder, A: YamlEncoder] YamlEncoder for Map[K, A]
+  encode(omitNone: bool) -> Node = encodeEntries(self.iterator(), omitNone)
+  isYamlNone() -> bool = false
+
+impl[K: YamlDecoder, A: YamlDecoder] YamlDecoder for Map[K, A]
+  static decode(node: Node) -> Result[Map[K, A], YamlError] = decodeEntries(
+    node,
+    Map.newBuilder[K, A](),
+  )
+
+impl[K: YamlEncoder, A: YamlEncoder] YamlEncoder for HashMap[K, A]
+  encode(omitNone: bool) -> Node = encodeEntries(self.iterator(), omitNone)
+
+impl[K: YamlDecoder, A: YamlDecoder] YamlDecoder for HashMap[K, A]
+  static decode(node: Node) -> Result[HashMap[K, A], YamlError] = decodeEntries(
+    node,
+    HashMap.newBuilder[K, A](),
+  )
+
+impl[K: YamlEncoder, A: YamlEncoder] YamlEncoder for TreeMap[K, A]
+  encode(omitNone: bool) -> Node = encodeEntries(self.iterator(), omitNone)
+
+impl[K: YamlDecoder, A: YamlDecoder] YamlDecoder for TreeMap[K, A]
+  static decode(node: Node) -> Result[TreeMap[K, A], YamlError] = decodeEntries(
+    node,
+    TreeMap.newBuilder[K, A](),
+  )
+
+private encodeEntries[K: YamlEncoder, A: YamlEncoder](
+    entries: Iterator[(K, A)],
+    omitNone: bool,
+) -> Node
+  val out = Buffer[(Node, Node)]()
+  for (k, a) in entries
+    out.addOne((k.encode(omitNone), a.encode(omitNone)))
+  mappingNode(out.toVector)
+
+private decodeEntries[K: YamlDecoder, A: YamlDecoder, M](
+    node: Node,
+    entries: Builder[(K, A), M],
+) -> Result[M, YamlError]
+  val pairs = node.asEntries match
+    Some(pairs) -> pairs
+    None -> return Err(expected("a mapping", node))
+  for (key, value) in pairs
+    val name = keyText(key)
+    val k = K.decode(key).mapErr(e -> e.inField(name))?
+    entries.addOne((k, A.decode(value).mapErr(e -> e.inField(name))?))
+  Ok(entries.result())
+
+// The derived encoder: a mapping of the value's fields, by name, each written by its own type's
+// encoder. A type of several variants writes its variant's name first, under its discriminator key.
+derive YamlEncoder for T
+  encode(omitNone: bool) -> Node = T.walk(self, FieldWriter(T.shape(), omitNone)).result()
+
+private class FieldWriter(shape: TypeShape, omitNone: bool)
+  private val entries = Buffer[(Node, Node)]()
+
+  result() -> Node = mappingNode(entries.toVector)
+
+impl ShapeVisitor for FieldWriter
+  variant(v: VariantShape) -> FieldWriter
+    if shape.variantCount > 1
+      entries.addOne((stringNode(tagOf(shape)), stringNode(nameOf(v))))
+    self
+
+impl FieldWriter
+  field[F: YamlEncoder](f: FieldShape, value: F) -> FieldWriter
+    if !f.has(YamlOmit) && !(value.isYamlNone() && (omitNone || f.has(YamlOmitNone)))
+      entries.addOne((stringNode(keyOf(f)), value.encode(omitNone)))
+    self
+
+// The derived decoder: the variant named by the discriminator, where the type has several, wherever
+// it stands in the mapping, then each entry whose key is a string naming a field, decoding its value
+// at that field's type. An entry naming no field is skipped, whatever its key. A field absent from the
+// input takes its default, or its type's `whenMissing`, or is an error naming it, at the mapping. The
+// deriving type keeps `Missable`'s default, `None`, unless it implements `Missable` itself.
+derive YamlDecoder for T
+  // Each variant's fields by their names in YAML, built the first time the type decodes.
+  static lazy val keyTables: Vector[HashMap[string, int]] = T.shape().variants.map(keyTable)
+  static decode(node: Node) -> Result[T, YamlError] = T.build(FieldReader(node, keyTables))
+
+// A variant's fields by their names in YAML. A name is the first field not marked `@YamlOmit` that
+// has it, so a `@YamlKey` naming a field after another field's name leaves that name the earlier
+// field's.
+private keyTable(v: VariantShape) -> HashMap[string, int]
+  var table = HashMap.empty[string, int]()
+  for f in v.fields
+    if !f.has(YamlOmit) && !table.contains(keyOf(f)) then table = table.updated(keyOf(f), f.index)
+  table
+
+private class FieldReader(node: Node, tables: Vector[HashMap[string, int]])
+  private var entries = Vector.empty[(Node, Node)]()
+  private var at = 0
+  private var tag = ""
+  private var current: Node = node
+
+impl ShapeBuilder[YamlError] for FieldReader
+  variant(t: TypeShape) -> Result[int, YamlError]
+    entries = node.asEntries match
+      Some(e) -> e
+      None -> return Err(expected("a mapping", node))
+    if t.variantCount == 1 then return Ok(0)
+    tag = tagOf(t)
+    val named = node.get(tag) match
+      Some(n) -> n
+      None -> return Err(YamlError(s"missing \"$tag\", naming the variant", node.start))
+    val name = named.asString match
+      Some(name) -> name
+      None -> return Err(expected("a string naming the variant", named).inField(tag))
+    t.variants.find(v -> nameOf(v) == name) match
+      Some(v) -> Ok(v.index)
+      None -> Err(YamlError(s"unknown variant \"$name\"", named.start).inField(tag))
+
+  next(v: VariantShape) -> Result[Option[int], YamlError]
+    val table = tables(v.index)
+    while at < entries.length
+      val (key, value) = entries(at)
+      at += 1
+      val name = key.asString match
+        Some(name) -> name
+        None -> continue
+      if tag != "" && name == tag then continue
+      if table.get(name) is Some(i)
+        current = value
+        return Ok(Some(i))
+    Ok(None)
+
+  duplicate(f: FieldShape) -> YamlError = YamlError(
+    s"duplicate field \"${keyOf(f)}\"",
+    current.start,
+  )
+
+impl FieldReader
+  field[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] = F.decode(current).mapErr(
+    e -> e.inField(keyOf(f))
+  )
+
+  missing[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] = F.whenMissing() match
+    Some(value) -> Ok(value)
+    None -> Err(YamlError(s"missing field \"${keyOf(f)}\"", node.start))

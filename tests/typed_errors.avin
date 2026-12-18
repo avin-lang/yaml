@@ -1,0 +1,293 @@
+module tests
+
+// What decoding a program's own type refuses, and how it says so: each error names the path from the
+// value decoded to the node at fault, the reason, and the line and column of that node.
+import dev.avinlang.yaml
+
+import dev.avinlang.yaml.{
+  LoadOptions, Mark, PathStep, Schema, YamlDecoder, YamlEncoder, YamlError, YamlKey, YamlTag
+}
+
+data Host(host: string, port: int) derives YamlEncoder, YamlDecoder
+
+data Fleet(name: string, servers: Vector[Host]) derives YamlEncoder, YamlDecoder
+
+data Holder[A](item: A) derives YamlEncoder, YamlDecoder
+
+data Maybe(a: Option[int]) derives YamlEncoder, YamlDecoder
+
+data Money(d: BigDecimal) derives YamlEncoder, YamlDecoder
+
+data Clash(@YamlKey("b") a: int, b: int) derives YamlEncoder, YamlDecoder
+
+@YamlTag("kind")
+data Figure derives YamlEncoder, YamlDecoder
+  Disc(radius: real)
+  Blank
+
+// The error decoding `text` as an `A`, displayed.
+decodeFailure[A: YamlDecoder](text: string, options: LoadOptions = LoadOptions()) -> string =
+  yaml.decode[A](text, options) match
+    Ok(_) -> "decoded"
+    Err(e) -> s"$e"
+
+@test("a node of the wrong kind names its path, what was expected and what was found, at the node")
+wrongKindPath()
+  val text = "name: app\nservers:\n  - {host: a, port: 1}\n  - {host: b, port: 2}\n  - {host: c, port: eighty}\n"
+  assertEq(
+    decodeFailure[Fleet](text),
+    "servers[2].port: expected an int, found a string at line 5, column 21",
+  )
+  val e = yaml.decode[Fleet](text).err.get
+  assertEq(e.path, List(PathStep.Key("servers"), PathStep.Index(2), PathStep.Key("port")))
+  assertEq(e.pathText(), "servers[2].port")
+  assertEq((e.line, e.column), (5, 21))
+  assertEq(e.message, "expected an int, found a string")
+
+@test("a field absent with no default is an error naming it, at the mapping that lacks it")
+missingField()
+  assertEq(
+    decodeFailure[Fleet]("name: app\nservers:\n  - host: a\n"),
+    "servers[0]: missing field \"port\" at line 3, column 5",
+  )
+  assertEq(decodeFailure[Fleet]("servers: []"), "missing field \"name\" at line 1, column 1")
+  assertEq(decodeFailure[Host]("{}"), "missing field \"host\" at line 1, column 1")
+
+@test("a key two fields are named by belongs to the first, so the second is never read")
+sharedKey()
+  assertEq(decodeFailure[Clash]("b: 1"), "missing field \"b\" at line 1, column 1")
+  assertEq(decodeFailure[Clash]("a: 1\nb: 2"), "missing field \"b\" at line 1, column 1")
+
+@test("a collection where a scalar is wanted, and the other way round, names both kinds")
+collectionKinds()
+  assertEq(decodeFailure[Host]("- a"), "expected a mapping, found a sequence at line 1, column 1")
+  assertEq(
+    decodeFailure[Host]("just text"),
+    "expected a mapping, found a string at line 1, column 1",
+  )
+  assertEq(
+    decodeFailure[Fleet]("name: a\nservers: x"),
+    "servers: expected a sequence, found a string at line 2, column 10",
+  )
+  assertEq(
+    decodeFailure[Fleet]("name: a\nservers: {a: 1}"),
+    "servers: expected a sequence, found a mapping at line 2, column 10",
+  )
+  assertEq(
+    decodeFailure[Host]("host: [a]\nport: 1"),
+    "host: expected a string, found a sequence at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[Map[string, int]]]("item: [1]"),
+    "item: expected a mapping, found a sequence at line 1, column 7",
+  )
+
+@test("a number beyond its type's range names the number")
+outOfRange()
+  assertEq(
+    decodeFailure[Host]("host: a\nport: 3000000000"),
+    "port: the number 3000000000 is out of range for an int at line 2, column 7",
+  )
+  assertEq(
+    decodeFailure[Host]("host: a\nport: 0x80000000"),
+    "port: the number 0x80000000 is out of range for an int at line 2, column 7",
+  )
+  assertEq(decodeFailure[Host]("host: a\nport: 2147483647"), "decoded")
+  assertEq(decodeFailure[Host]("host: a\nport: -2147483648"), "decoded")
+  assertEq(
+    decodeFailure[Holder[long]]("item: 9223372036854775808"),
+    "item: the number 9223372036854775808 is out of range for a long at line 1, column 7",
+  )
+  assertEq(decodeFailure[Holder[long]]("item: -9223372036854775808"), "decoded")
+
+@test("a scalar the schema read as another type is not a string, and the error says to quote it")
+notAString()
+  assertEq(
+    decodeFailure[Host]("host: 1.10\nport: 1"),
+    "host: expected a string, found a float (quote it to read it as a string) at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Host]("host: true\nport: 1"),
+    "host: expected a string, found a bool (quote it to read it as a string) at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Host]("host: ~\nport: 1"),
+    "host: expected a string, found null at line 1, column 7",
+  )
+  assertEq(decodeFailure[Host]("host: '1.10'\nport: 1"), "decoded")
+  // An empty value's mark is where the parser inferred it: the start of the next token.
+  assertEq(
+    decodeFailure[Host]("host:\nport: 1"),
+    "host: expected a string, found null at line 2, column 1",
+  )
+
+@test("each scalar type refuses the others")
+scalarKinds()
+  assertEq(
+    decodeFailure[Holder[bool]]("item: yes"),
+    "item: expected a bool, found a string at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[bool]]("item: 1"),
+    "item: expected a bool, found an int at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[real]]("item: '1.5'"),
+    "item: expected a float, found a string at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[int]]("item: 1.0"),
+    "item: expected an int, found a float at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[BigInt]]("item: 1.5"),
+    "item: expected an int, found a float at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[int]]("item: !port 80"),
+    "item: expected an int, found a !port scalar at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Holder[int]]("item: !!str 80"),
+    "item: expected an int, found a string at line 1, column 7",
+  )
+  assertEq(decodeFailure[Maybe]("a: x"), "a: expected an int, found a string at line 1, column 4")
+
+@test("a decimal refuses .inf, .nan and anything not a number")
+decimals()
+  assertEq(
+    decodeFailure[Money]("d: .inf"),
+    "d: the float .inf is not a decimal number at line 1, column 4",
+  )
+  assertEq(
+    decodeFailure[Money]("d: .nan"),
+    "d: the float .nan is not a decimal number at line 1, column 4",
+  )
+  assertEq(
+    decodeFailure[Money]("d: x"),
+    "d: expected a decimal number, found a string at line 1, column 4",
+  )
+
+@test("a variant's discriminator must be there, be a string, and name a variant")
+variantErrors()
+  assertEq(
+    decodeFailure[Figure]("radius: 1"),
+    "missing \"kind\", naming the variant at line 1, column 1",
+  )
+  assertEq(decodeFailure[Figure]("kind: Hex"), "kind: unknown variant \"Hex\" at line 1, column 7")
+  assertEq(
+    decodeFailure[Figure]("kind: disc"),
+    "kind: unknown variant \"disc\" at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Figure]("kind: 1"),
+    "kind: expected a string naming the variant, found an int at line 1, column 7",
+  )
+  assertEq(
+    decodeFailure[Figure]("[Blank]"),
+    "expected a mapping, found a sequence at line 1, column 1",
+  )
+  assertEq(decodeFailure[Figure]("kind: Disc"), "missing field \"radius\" at line 1, column 1")
+  assertEq(
+    decodeFailure[Figure]("kind: Disc\nradius: r"),
+    "radius: expected a float, found a string at line 2, column 9",
+  )
+
+@test("a set refuses an item equal to one before it, and a !!set a value that is not null")
+setErrors()
+  assertEq(
+    decodeFailure[Holder[Set[int]]]("item: [1, 2, 1]"),
+    "item[2]: this item is already in the set at line 1, column 14",
+  )
+  assertEq(
+    decodeFailure[Holder[Set[int]]]("item: [1, 0x1]"),
+    "item[1]: this item is already in the set at line 1, column 11",
+  )
+  assertEq(
+    decodeFailure[Holder[TreeSet[string]]]("item: [a, 1]"),
+    "item[1]: expected a string, found an int (quote it to read it as a string) at line 1, column 11",
+  )
+  assertEq(
+    decodeFailure[Holder[HashSet[string]]]("item: !!set {a: 1}"),
+    "item.a: expected null, found an int at line 1, column 17",
+  )
+  assertEq(
+    decodeFailure[Holder[HashSet[string]]]("item: {a: ~}"),
+    "item: expected a sequence, found a mapping at line 1, column 7",
+  )
+
+@test("a map names the entry at fault by its key, whether the key or the value is wrong")
+mapErrors()
+  assertEq(
+    decodeFailure[Holder[Map[int, string]]]("item: {a: x}"),
+    "item.a: expected an int, found a string at line 1, column 8",
+  )
+  assertEq(
+    decodeFailure[Holder[Map[int, string]]]("item: {1: [x]}"),
+    "item.1: expected a string, found a sequence at line 1, column 11",
+  )
+  assertEq(
+    decodeFailure[Holder[Map[Vector[int], string]]]("item: {[0, x]: a}"),
+    "item.[0, x][1]: expected an int, found a string at line 1, column 12",
+  )
+
+@test("an error inside an aliased node is at the node its anchor names")
+aliasErrors()
+  assertEq(
+    decodeFailure[Holder[Vector[Host]]](
+      "defs: &b {host: h, port: x}\nitem: [{host: g, port: 1}, *b]"
+    ),
+    "item[1].port: expected an int, found a string at line 1, column 26",
+  )
+
+@test("an error of loading passes through with no path")
+loadErrors()
+  assertEq(
+    decodeFailure[Host]("host: [a"),
+    "the text ended inside a flow collection at line 1, column 9",
+  )
+  assertEq(decodeFailure[Host]("a: 1\na: 2"), yaml.load("a: 1\na: 2").err.map(e -> s"$e").get)
+  assertEq(yaml.decode[Host]("host: [a").err.get.path.isEmpty, true)
+  assertEq(
+    yaml.decodeAll[Host]("host: a\nport: 1\n---\nhost: b\nport: no").err.map(e -> s"$e").get,
+    "port: expected an int, found a string at line 5, column 7",
+  )
+
+@test("decoding reads tags as the schema resolved them, so under failsafe every scalar is a string")
+schemas()
+  val failsafe = LoadOptions(schema = Schema.Failsafe)
+  assertEq(
+    decodeFailure[Host]("host: a\nport: 1", failsafe),
+    "port: expected an int, found a string at line 2, column 7",
+  )
+  assertEq(decodeFailure[Holder[string]]("item: 1", failsafe), "decoded")
+  val json = LoadOptions(schema = Schema.Json)
+  assertEq(
+    decodeFailure[Host]("\"host\": a\n\"port\": 1", json),
+    "the plain scalar `a` is not a JSON value at line 1, column 9",
+  )
+  assertEq(
+    decodeFailure[Host]("\"host\": \"a\"\n\"port\": 1.5", json),
+    "port: expected an int, found a float at line 2, column 9",
+  )
+
+@test("an error at a node made by toTree has no place, and a subtree's path starts at it")
+treeErrors()
+  assertEq(
+    yaml.decode[Host](yaml.toTree(Holder(1))).err.map(e -> s"$e").get,
+    "missing field \"host\"",
+  )
+  assertEq(yaml.decode[Host](yaml.toTree(Holder(1))).err.get.mark, Mark(0, 0, 0))
+  val doc = yaml.load("servers: [{host: x, port: y}]").ok.get
+  assertEq(
+    yaml.decode[Host](doc("servers")(0)).err.map(e -> s"$e").get,
+    "port: expected an int, found a string at line 1, column 27",
+  )
+
+@test("a YamlError built by hand displays as the loader's do, its path empty")
+handBuilt()
+  assertEq(s"${YamlError("bad", Mark(3, 2, 4))}", "bad at line 2, column 4")
+  assertEq(
+    s"${YamlError("bad", Mark(3, 2, 4)).inField("a").atIndex(0)}",
+    "[0].a: bad at line 2, column 4",
+  )

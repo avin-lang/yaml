@@ -2,7 +2,29 @@ module tests
 
 // The README's examples, as written there.
 import dev.avinlang.yaml
-import dev.avinlang.yaml.{LoadOptions, Schema}
+import dev.avinlang.yaml.{LoadOptions, Schema, YamlDecoder, YamlEncoder}
+
+data ReadmeServer(host: string, port: int, tls: bool = false) derives YamlEncoder, YamlDecoder
+
+data ReadmeConfig(
+    name: string,
+    servers: Vector[ReadmeServer],
+    owner: Option[string],
+) derives YamlEncoder, YamlDecoder
+
+@test("the README's typed example decodes through an alias, writes back, and names an error's path")
+readmeTyped()
+  val text = "name: app\nbase: &b {host: a.example, port: 80}\nservers:\n  - *b\n  - host: b.example\n    port: 443\n    tls: true\n"
+  val config = yaml.decode[ReadmeConfig](text).ok.get
+  assertEq(config.servers(1).port, 443)
+  assertEq(
+    yaml.encode(config).ok.get,
+    "name: app\nservers:\n  - host: a.example\n    port: 80\n    tls: false\n  - host: b.example\n    port: 443\n    tls: true\nowner: null\n",
+  )
+  assertEq(
+    s"${yaml.decode[ReadmeConfig]("name: app\nservers:\n  - {host: a, port: eighty}\n").err.get}",
+    "servers[0].port: expected an int, found a string at line 3, column 21",
+  )
 
 @test("the README's loading example reads the tree by key, and the schema option is accepted")
 readmeLoad()

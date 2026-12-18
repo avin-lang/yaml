@@ -9,20 +9,56 @@ impl Display for Mark
   display(out: Writer, spec: FormatSpec)
     out.writeField(s"line $line, column $column", spec)
 
-// Why YAML text could not be read, and where.
-data YamlError(message: string, mark: Mark)
+// Why YAML text could not be read, or a node read as a program's own type, and where. An error
+// decoding a program's own type also carries the path from the value decoded to the node at fault,
+// outermost first: `servers[2].port` is `[Key("servers"), Index(2), Key("port")]`; an error of
+// loading has an empty path. A node made by `toTree` rather than read from text has the mark
+// `Mark(0, 0, 0)`, so an error at one has no place.
+data YamlError(message: string, mark: Mark, path: List[PathStep] = [])
+
+// One step of a path into a document: a mapping entry's key, or a sequence item's index. A key that
+// is not a scalar is written as its flow-style text.
+data PathStep
+  Key(name: string)
+  Index(at: int)
 
 impl YamlError
   line -> int = mark.line
   column -> int = mark.column
 
-// An error displays as its message and its place: `mapping values are not allowed here at line 3,
-// column 9`.
+  // The error with the entry `name` in front of its path, as the decoder of the mapping holding the
+  // node at fault adds it.
+  inField(name: string) -> YamlError = YamlError(message, mark, Key(name) :: path)
+
+  // The error with the item `i` in front of its path.
+  atIndex(i: int) -> YamlError = YamlError(message, mark, Index(i) :: path)
+
+  // The path written out: keys joined by `.`, an index in brackets, so `servers[2].port`; empty
+  // where the error is at the value decoded.
+  pathText() -> string
+    val out = StringWriter()
+    var first = true
+    for step in path
+      step match
+        Key(name) ->
+          if !first then out.writeChar('.')
+          out.write(name)
+        Index(i) -> out.write(s"[$i]")
+      first = false
+    out.text
+
+// An error displays as its path, where it has one, its message and its place: `mapping values are
+// not allowed here at line 3, column 9`; `servers[2].port: expected an int, found a string at line
+// 7, column 11`. An error at a node with no place in text (line 0) displays without one.
 impl Error for YamlError
 
 impl Display for YamlError
   display(out: Writer, spec: FormatSpec)
-    out.writeField(s"$message at line ${mark.line}, column ${mark.column}", spec)
+    val place = if path.isEmpty then "" else s"${pathText()}: "
+    out.writeField(
+      if mark.line == 0 then s"$place$message" else s"$place$message at line ${mark.line}, column ${mark.column}",
+      spec,
+    )
 
 // How a scalar is written in the text.
 data ScalarStyle

@@ -1,0 +1,367 @@
+module tests
+
+// A program's own types: every shape a value decodes from and encodes to, round trips through text,
+// the missing- and extra-key policy, aliases, and the annotations.
+import dev.avinlang.yaml
+
+import dev.avinlang.yaml.{
+  DumpOptions, LoadOptions, Node, Schema, YamlDecoder, YamlEncoder, YamlKey, YamlOmit, YamlOmitNone,
+  YamlTag
+}
+
+data Server(host: string, port: int) derives YamlEncoder, YamlDecoder
+
+data Config(
+    name: string,
+    servers: Vector[Server],
+    debug: bool = false,
+) derives YamlEncoder, YamlDecoder
+
+data Scalars(b: bool, i: int, n: long, x: real, s: string) derives YamlEncoder, YamlDecoder
+
+data Optional(a: Option[int], b: Option[string]) derives YamlEncoder, YamlDecoder
+
+data Defaults(a: int = 7, b: string = "x", c: Vector[int] = [1]) derives YamlEncoder, YamlDecoder
+
+data Collections(
+    v: Vector[int],
+    l: List[string],
+    m: Map[string, int],
+    h: HashMap[int, string],
+    t: TreeMap[string, bool],
+) derives YamlEncoder, YamlDecoder
+
+data Sets(s: Set[int], h: HashSet[string], t: TreeSet[int]) derives YamlEncoder, YamlDecoder
+
+data Big(n: BigInt, d: BigDecimal) derives YamlEncoder, YamlDecoder
+
+data Raw(name: string, extra: Node) derives YamlEncoder, YamlDecoder
+
+data Shape derives YamlEncoder, YamlDecoder
+  Circle(radius: real)
+  Rect(width: real, height: real)
+  Empty
+
+@YamlTag("kind")
+data Input derives YamlEncoder, YamlDecoder
+  @YamlKey("click") Click(x: int, y: int)
+  Key(@YamlKey("code") keyCode: int)
+
+data Renamed(
+    @YamlKey("full name") name: string,
+    @YamlOmit secret: string = "hidden",
+) derives YamlEncoder, YamlDecoder
+
+data Sparse(a: int, @YamlOmitNone b: Option[int], c: Option[int]) derives YamlEncoder, YamlDecoder
+
+data Box[A](item: A) derives YamlEncoder, YamlDecoder
+
+data Tree(label: string, children: Vector[Tree] = []) derives YamlEncoder, YamlDecoder
+
+class Point(val x: int, val y: int) derives YamlEncoder, YamlDecoder
+
+data Grid(cells: Map[Vector[int], string]) derives YamlEncoder, YamlDecoder
+
+data Port(number: int) derives YamlEncoder, YamlDecoder
+
+impl Missable for Port
+  static whenMissing() -> Option[Port] = Some(Port(80))
+
+data Listener(host: string, port: Port) derives YamlEncoder, YamlDecoder
+
+// The value `text` decodes to, which must decode.
+read[A: YamlDecoder](text: string) -> A = yaml.decode[A](text).ok.get
+
+// The text `value` encodes to, which must encode.
+write[A: YamlEncoder](value: A) -> string = yaml.encode(value).ok.get
+
+// Whether `value` encodes to text that decodes back to it.
+roundTrips[A: YamlEncoder & YamlDecoder & Eq](value: A) -> bool = yaml.decode[A](write(value)) match
+  Ok(back) -> back == value
+  Err(_) -> false
+
+// --- records and scalars ---
+
+@test("a record reads from a mapping of its fields by name, nested records and vectors included")
+record()
+  val c = read[Config]("name: app\nservers:\n  - host: a\n    port: 1\n  - {host: b, port: 2}\n")
+  assertEq(c, Config("app", [Server("a", 1), Server("b", 2)], false))
+
+@test("a record writes as a block mapping of its fields in order")
+recordText()
+  assertEq(
+    write(Config("app", [Server("a", 1)], true)),
+    "name: app\nservers:\n  - host: a\n    port: 1\ndebug: true\n",
+  )
+
+@test("the scalar types read by their core tags, every int form included")
+scalars()
+  assertEq(
+    read[Scalars]("b: True\ni: 0x1F\nn: 0o17\nx: 2\ns: hi"),
+    Scalars(true, 31, long(15), 2.0, "hi"),
+  )
+  assertEq(read[Scalars]("b: false\ni: -7\nn: +9000000000\nx: -1.5e3\ns: ''").n, long(9000000000))
+  assertEq(read[Scalars]("b: false\ni: 0\nn: 0\nx: -1.5e3\ns: ''").x, -1500.0)
+
+@test("a real's NaN and infinities read and write as .nan, .inf and -.inf")
+realSpecials()
+  assertEq(read[Box[real]]("item: .inf").item, real.PositiveInfinity)
+  assertEq(read[Box[real]]("item: -.Inf").item, real.NegativeInfinity)
+  assertEq(read[Box[real]]("item: .NaN").item.isNaN, true)
+  assertEq(write(Box(real.PositiveInfinity)), "item: .inf\n")
+  assertEq(write(Box(real.NegativeInfinity)), "item: -.inf\n")
+  assertEq(write(Box(real.NaN)), "item: .nan\n")
+
+@test(
+  "a whole real writes with a fraction so it reads back as a float, and a string that looks like a number is quoted"
+)
+writtenForms()
+  assertEq(write(Box(3.0)), "item: 3.0\n")
+  assertEq(yaml.load(write(Box(3.0))).ok.get("item").tag, yaml.floatTag)
+  assertEq(write(Box("12")), "item: '12'\n")
+  assertEq(write(Box("true")), "item: 'true'\n")
+  assertEq(write(Box("")), "item: ''\n")
+  assertEq(write(Box("null")), "item: 'null'\n")
+  assertEq(write(Box("two\nlines")), "item: |-\n  two\n  lines\n")
+
+@test("a string field takes a quoted or plain !!str and keeps it exactly")
+strings()
+  assertEq(read[Box[string]]("item: 'it''s'").item, "it's")
+  assertEq(read[Box[string]]("item: \"\\u00e9\"").item, "\u00e9")
+  assertEq(read[Box[string]]("item: |\n  a\n  b\n").item, "a\nb\n")
+  assertEq(read[Box[string]]("item: yes").item, "yes")
+
+// --- options and defaults ---
+
+@test("an Option is None for null, for an empty value and for an absent key, and Some otherwise")
+options()
+  assertEq(read[Optional]("a: 1\nb: x"), Optional(Some(1), Some("x")))
+  assertEq(read[Optional]("a: ~\nb: null"), Optional(None, None))
+  assertEq(read[Optional]("a:\nb:"), Optional(None, None))
+  assertEq(read[Optional]("{}"), Optional(None, None))
+  assertEq(read[Optional]("b: 'null'").b, Some("null"))
+
+@test("None writes as null, and reads back")
+noneWrites()
+  assertEq(write(Optional(None, Some("x"))), "a: null\nb: x\n")
+  assertEq(roundTrips(Optional(None, None)), true)
+  assertEq(roundTrips(Optional(Some(0), Some(""))), true)
+
+@test("an absent field takes its default, and a present one overrides it")
+defaults()
+  assertEq(read[Defaults]("{}"), Defaults(7, "x", [1]))
+  assertEq(read[Defaults]("a: 1\nc: []"), Defaults(1, "x", []))
+
+@test("an absent field takes its type's whenMissing where it has one")
+whenMissing()
+  assertEq(read[Listener]("host: h"), Listener("h", Port(80)))
+  assertEq(read[Listener]("host: h\nport: {number: 8}"), Listener("h", Port(8)))
+
+@test("@YamlOmitNone leaves a None field out, and the omitNone option does so for every field")
+omitNone()
+  assertEq(write(Sparse(1, None, None)), "a: 1\nc: null\n")
+  assertEq(write(Sparse(1, Some(2), None)), "a: 1\nb: 2\nc: null\n")
+  assertEq(yaml.encode(Sparse(1, None, None), omitNone = true).ok.get, "a: 1\n")
+  assertEq(read[Sparse]("a: 1"), Sparse(1, None, None))
+  assertEq(
+    yaml.encode(Box(Vector[Option[int]](None, Some(1))), omitNone = true).ok.get,
+    "item:\n  - null\n  - 1\n",
+  )
+
+// --- the key policy ---
+
+@test(
+  "a key no field has is skipped whatever its value, and a key that is not a string never names a field"
+)
+extraKeys()
+  assertEq(read[Server]("host: a\nport: 1\nweight: 3\nnested: {deep: [1, 2]}"), Server("a", 1))
+  assertEq(read[Server]("host: a\nport: 1\n1: x\n[a]: y\n? {k: v}\n: z"), Server("a", 1))
+  assertEq(read[Server]("host: a\nport: 1\n!!int 5: port"), Server("a", 1))
+
+@test("fields read in any order")
+anyOrder()
+  assertEq(read[Server]("port: 1\nhost: a"), Server("a", 1))
+
+@test("@YamlKey renames a field, and @YamlOmit leaves one unwritten and unread")
+renamed()
+  assertEq(write(Renamed("Ada", "s")), "full name: Ada\n")
+  assertEq(read[Renamed]("full name: Ada\nsecret: s\nname: n"), Renamed("Ada", "hidden"))
+
+// --- variants ---
+
+@test(
+  "a type of several variants writes its variant's name first under type, a variant with no fields too"
+)
+variants()
+  assertEq(write[Shape](Circle(1.5)), "type: Circle\nradius: 1.5\n")
+  assertEq(write[Shape](Rect(1.0, 2.0)), "type: Rect\nwidth: 1.0\nheight: 2.0\n")
+  assertEq(write[Shape](Empty), "type: Empty\n")
+  assertEq(read[Shape]("type: Rect\nwidth: 1\nheight: 2"), Rect(1.0, 2.0))
+  assertEq(read[Shape]("{type: Empty}"), Empty)
+
+@test("the discriminator is found wherever it stands in the mapping")
+discriminatorAnywhere()
+  assertEq(read[Shape]("radius: 2\ntype: Circle"), Circle(2.0))
+
+@test("@YamlTag names the discriminator and @YamlKey renames a variant and its fields")
+variantAnnotations()
+  assertEq(write[Input](Click(1, 2)), "kind: click\nx: 1\ny: 2\n")
+  assertEq(write[Input](Key(13)), "kind: Key\ncode: 13\n")
+  assertEq(read[Input]("kind: Key\ncode: 9"), Key(9))
+  assertEq(read[Input]("kind: click\nx: 0\ny: 0\ntype: Key"), Click(0, 0))
+
+// --- collections ---
+
+@test("vectors, lists and maps of every kind read and write, a map's keys any type that decodes")
+typedCollections()
+  val c = read[Collections](
+    "v: [1, 2]\nl: [a]\nm: {x: 1, y: 2}\nh: {1: one, 0x2: two}\nt: {b: true, a: false}"
+  )
+  assertEq(c.v, [1, 2])
+  assertEq(c.l, List("a"))
+  assertEq(c.m("y"), 2)
+  assertEq(c.h(2), "two")
+  assertEq(c.t.keys.toVector, ["a", "b"])
+  assertEq(roundTrips(c), true)
+  val sorted: TreeMap[int, string] = {2: "b", 1: "a"}
+  assertEq(write(Box(sorted)), "item:\n  1: a\n  2: b\n")
+
+@test("empty collections write in flow style and read back")
+typedEmptyCollections()
+  val c = Collections(
+    [],
+    List(),
+    Map(),
+    HashMap.empty[int, string](),
+    TreeMap.empty[string, bool](),
+  )
+  assertEq(write(c), "v: []\nl: []\nm: {}\nh: {}\nt: {}\n")
+  assertEq(read[Collections](write(c)), c)
+
+@test("a map's key may be a collection")
+complexKeys()
+  val g = read[Grid]("cells:\n  ? [0, 1]\n  : a\n  [2, 3]: b\n")
+  assertEq(g.cells([0, 1]), "a")
+  assertEq(g.cells([2, 3]), "b")
+  assertEq(roundTrips(g), true)
+
+@test("sets read from a sequence or a !!set, and write as a sequence")
+sets()
+  val s = read[Sets]("s: [1, 2]\nh: !!set {a, b}\nt: [3, 1, 2]")
+  assertEq(s.s.contains(2), true)
+  assertEq(s.h.contains("b") && s.h.size == 2, true)
+  assertEq(s.t.toVector, [1, 2, 3])
+  assertEq(write(Box(TreeSet(2, 1))), "item:\n  - 1\n  - 2\n")
+  assertEq(roundTrips(s), true)
+
+// --- big numbers ---
+
+@test("a BigInt reads an int of any size in any form, and a BigDecimal a float or an int exactly")
+bigNumbers()
+  val b = read[Big]("n: 123456789012345678901234567890\nd: 0.10000000000000000000001")
+  assertEq(b.n, BigInt("123456789012345678901234567890"))
+  assertEq(b.d, BigDecimal("0.10000000000000000000001"))
+  assertEq(read[Big]("n: 0x10\nd: 5"), Big(BigInt(16), BigDecimal("5")))
+  assertEq(read[Big]("n: 0o7\nd: .5").d, BigDecimal("0.5"))
+  assertEq(read[Big]("n: 0\nd: +1.").d, BigDecimal("1.0"))
+  assertEq(read[Big]("n: 0\nd: -2.5e-3").d, BigDecimal("-2.5e-3"))
+  assertEq(read[Big]("n: 0o7\nd: 1").n, BigInt(7))
+  assertEq(roundTrips(b), true)
+  assertEq(roundTrips(Big(BigInt(0), BigDecimal("10"))), true)
+
+// --- nodes, generics, recursion, classes ---
+
+@test("a Node field takes the node as it is, tag and marks included")
+nodeField()
+  val r = read[Raw]("name: n\nextra: !point [1, 2]")
+  assertEq(r.extra.tag, "!point")
+  assertEq(r.extra.start.line, 2)
+  assertEq(write(r), "name: n\nextra: !point [1, 2]\n")
+
+@test("a generic type decodes at each instance")
+generic()
+  assertEq(read[Box[int]]("item: 1").item, 1)
+  assertEq(read[Box[Vector[string]]]("item: [a, b]").item, ["a", "b"])
+  assertEq(read[Box[Box[bool]]]("item: {item: true}").item.item, true)
+
+@test("a recursive type reads and writes to any depth")
+recursive()
+  val t = read[Tree](
+    "label: a\nchildren:\n  - label: b\n    children: [{label: c}]\n  - label: d\n"
+  )
+  assertEq(t, Tree("a", [Tree("b", [Tree("c")]), Tree("d")]))
+  assertEq(roundTrips(t), true)
+
+@test("a class reads and writes through its constructor's parameters")
+classes()
+  val p = read[Point]("x: 1\ny: 2")
+  assertEq((p.x, p.y), (1, 2))
+  assertEq(write(Point(3, 4)), "x: 3\ny: 4\n")
+
+// --- aliases ---
+
+@test("an alias decodes into the value its anchor names, each place it is written")
+aliases()
+  val c = read[Config](
+    "name: app\nbase: &b {host: h, port: 1}\nservers: [*b, *b, {host: i, port: 2}]"
+  )
+  assertEq(c.servers, [Server("h", 1), Server("h", 1), Server("i", 2)])
+  assertEq(read[Box[Vector[int]]]("item: [&x 5, *x, *x]").item, [5, 5, 5])
+  assertEq(read[Grid]("cells:\n  &k [0]: a\nalso: *k").cells([0]), "a")
+
+// --- streams, trees and options ---
+
+@test("decodeAll reads each document, and encodeAll writes one document per value")
+streams()
+  assertEq(
+    yaml.decodeAll[Server]("host: a\nport: 1\n---\nhost: b\nport: 2").ok.get,
+    [Server("a", 1), Server("b", 2)],
+  )
+  assertEq(
+    yaml.encodeAll([Server("a", 1), Server("b", 2)]).ok.get,
+    "host: a\nport: 1\n---\nhost: b\nport: 2\n",
+  )
+  assertEq(yaml.decodeAll[Server]("").ok.get.length, 0)
+
+@test("toTree is the tree encode writes, and a subtree decodes on its own")
+trees()
+  val tree = yaml.toTree(Server("a", 1))
+  assertEq(tree.equivalent(yaml.load("host: a\nport: 1").ok.get), true)
+  assertEq(yaml.dump(tree).ok.get, write(Server("a", 1)))
+  val doc = yaml.load("servers: [{host: x, port: 9}]").ok.get
+  assertEq(yaml.decode[Server](doc("servers")(0)).ok.get, Server("x", 9))
+
+@test("encode takes the emitter's options, and decode the loader's")
+passOptions()
+  assertEq(
+    yaml.encode(Server("a", 1), DumpOptions(collections = Some(yaml.CollectionStyle.Flow))).ok.get,
+    "{host: a, port: 1}\n",
+  )
+  assertEq(
+    yaml.encode(Server("a", 1), DumpOptions(schema = Schema.Json)).ok.get,
+    "'host': 'a'\n'port': 1\n",
+  )
+  assertEq(
+    yaml.decode[Server]("{\"host\": \"a\", \"port\": 1}", LoadOptions(schema = Schema.Json)).ok.get,
+    Server("a", 1),
+  )
+
+@test("every shape round-trips through text")
+roundTripsAll()
+  assertEq(
+    roundTrips(Scalars(false, -2147483648, long(-9223372036854775807) - long(1), 0.1, "a: b")),
+    true,
+  )
+  assertEq(roundTrips(Scalars(true, 2147483647, long(9223372036854775807), -0.0, " lead")), true)
+  assertEq(roundTrips(Box("# not a comment")), true)
+  assertEq(roundTrips(Box("- item")), true)
+  assertEq(roundTrips(Box("\t\u0001\r\n")), true)
+  assertEq(roundTrips(Box("trailing\n\n")), true)
+  assertEq(roundTrips(Box("\u00e9\u4e16\U0001f600")), true)
+  assertEq(roundTrips(Box(1.0e300)), true)
+  assertEq(roundTrips(Box(5.0e-324)), true)
+  assertEq(roundTrips[Shape](Empty), true)
+  assertEq(roundTrips[Input](Key(1)), true)
+  assertEq(roundTrips(Box(Vector[Vector[int]]([], [1], [2, 3]))), true)
+  val m: Map[string, Optional] = {"a b": Optional(None, Some("x"))}
+  assertEq(roundTrips(Box(m)), true)

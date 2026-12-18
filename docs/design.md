@@ -36,8 +36,9 @@ text ─► reader ─► scanner ─► tokens ─► parser ─► events ─�
 - **Schema** (`schema.avin`): the failsafe, JSON and core schemas of chapter 10.
 - **Emitter** (`emitter.avin`): writes events, or a node tree turned into events, back to text. See
   [The emitter](#the-emitter).
-- **Typed decoding**: a later stage, reading a program's own types from a node tree as the json
-  package does.
+- **Typed decoding** (`codec.avin`): a program's own types read from a node tree and written to
+  one, through `derive` templates as the json package's are. See
+  [A program's own types](#a-programs-own-types).
 
 ### Hand-written, not combinators
 
@@ -276,6 +277,59 @@ nothing while its own collection is open, and anchors start again in each docume
 other document starts with `---`. Directives after a document that did not end with `...` get a
 `...` first, as they must.
 
+## A program's own types
+
+```
+trait YamlEncoder
+  encode(omitNone: bool) -> Node
+  isYamlNone() -> bool = false
+
+trait YamlDecoder: Missable
+  static decode(node: Node) -> Result[Self, YamlError]
+
+data YamlKey(name: string)   data YamlTag(key: string)   object YamlOmit   object YamlOmitNone
+```
+
+`derives YamlEncoder, YamlDecoder` writes both for a data type or a class through the templates in
+`codec.avin`, written as the avin specification's derivation chapter describes, the same mechanism,
+trait shape and annotations as the json package's `JsonEncoder`/`JsonDecoder`; the compiler knows
+nothing of YAML. The API: `encode(value, options: DumpOptions, omitNone) -> Result[string,
+YamlError]` (through `dump`; its only error is one of the options), `encodeAll(values, …)`,
+`toTree(value, omitNone) -> Node`, `decode[A](text, options: LoadOptions)`, `decodeAll[A](text,
+options)` and `decode[A](tree: Node)`.
+
+Decoding works on the node tree, not the event stream: YAML's aliases, complex keys and
+order-free mappings need the composed document anyway, and every node keeps its marks, so an error
+still points into the text. The choices below are **Proposed** (agent, 2026-12-18), for the user to
+review:
+
+- **Errors.** `YamlError` gained `path: List[PathStep] = []` (`Key(name)`, `Index(at)`), as the
+  json package's `JsonError` has: one error type for loading and decoding, so `decode(text)` returns
+  either kind. The mark is the start of the node at fault; for a missing field, the mapping that
+  lacks it. An alias's node is its anchor's, so an error inside it is at the anchored node. Nodes
+  made by `toTree` carry `Mark(0, 0, 0)`, and an error at one displays without a place, as a json
+  error from a tree does. A key that is not a scalar is named in the path by its flow-style text.
+- **Scalars are read by their resolved tag, strictly.** A `string` field refuses `1.10` (a
+  `!!float`) rather than taking its text, with the hint *quote it to read it as a string*; an `int`
+  refuses `1.0`; a `real` takes an `!!int`. The schema is the one place that decides a scalar's
+  type, so the typed reading agrees with the tree; under failsafe every scalar is a `!!str`.
+  Alternative weighed: any plain scalar into a `string` (lossless, since the text is kept), rejected
+  because the same document would then mean different things to the tree and the type.
+- **Keys.** An entry whose key is a `!!str` naming a field is read; any other entry, whatever its
+  key or value, is skipped, as json skips unknown keys. The discriminator (`type`, or `@YamlTag`) may
+  stand anywhere in the mapping (json requires it first only because it reads as a stream). A
+  `@YamlKey` naming two fields names the first.
+- **Maps take any key type** that encodes and decodes, not a `JsonMapKey`-style trait: a YAML key is
+  any node. Two input keys that decode to one value keep the second's value, as json's duplicate keys
+  do.
+- **Sets** are written as sequences and read from a sequence or a `!!set`; an item equivalent to an
+  earlier one is an error at it.
+- **`BigDecimal`** is a `!!float` of its digits and reads from a `!!float` (not `.inf`/`.nan`) or an
+  `!!int`; `BigInt` reads an `!!int` of any size and form. A whole `real` is written `3.0` so it
+  reads back as a `!!float`; NaN and the infinities are `.nan`, `.inf`, `-.inf`.
+- A variant with no fields is a mapping holding only its discriminator, as in json; a variant as a
+  local tag (`!Circle {radius: 1}`) or a plain scalar is not read.
+
 ## Positions and errors
 
 `Mark(offset, line, column)`: the offset in characters from the start of the text, counted from
@@ -283,9 +337,10 @@ other document starts with `---`. Directives after a document that did not end w
 where what it stands for begins and ends; an empty scalar the syntax supplies has both at the place
 it was inferred.
 
-`YamlError(message, mark)` names what is wrong and where; it displays as `<message> at line L,
-column C`. The scanner and parser never trap on bad input: every failure is a `YamlError` value.
-The test suite checks this by parsing every prefix of every case in the yaml-test-suite.
+`YamlError(message, mark, path)` names what is wrong and where; it displays as `<message> at line L,
+column C`, after `<path>: ` where decoding gave it a path. The scanner and parser never trap on bad
+input: every failure is a `YamlError` value. The test suite checks this by parsing every prefix of
+every case in the yaml-test-suite.
 
 Characters outside YAML's printable set (c-printable) are an error at the character, in content and
 in comments alike.
