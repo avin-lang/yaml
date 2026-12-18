@@ -1,0 +1,56 @@
+module tests
+
+// YAML's digits are ASCII only (ns-dec-digit ::= [#x30-#x39]): a digit of another script is
+// refused where a digit is required, and is plain text everywhere else.
+import dev.avinlang.yaml
+
+val arabic = "\u0663"
+val fullwidth = "\uFF13"
+
+// Whether `text` loads, and what its top-level node's tag is when it does.
+outcome(text: string) -> string = yaml.load(text) match
+  Ok(n) -> n.tag
+  Err(_) -> "error"
+
+@test("a %YAML version in another script's digits is an error, and ASCII digits are accepted")
+versionDirective()
+  assertEq(outcome("%YAML 1.2\n--- a"), yaml.strTag)
+  assertEq(outcome(s"%YAML $arabic.2\n--- a"), "error")
+  assertEq(outcome(s"%YAML 1.$arabic\n--- a"), "error")
+  assertEq(outcome(s"%YAML $fullwidth.$fullwidth\n--- a"), "error")
+
+@test("a block scalar's indentation indicator in another script's digits is an error")
+asciiIndentationIndicator()
+  assertEq(outcome("a: |2\n   x\n"), yaml.mapTag)
+  assertEq(outcome(s"a: |$arabic\n  x\n"), "error")
+  assertEq(outcome(s"a: >$fullwidth\n  x\n"), "error")
+  assertEq(outcome(s"a: |-$arabic\n  x\n"), "error")
+
+@test("core schema: other scripts' digits make a string, never an int or a float")
+coreResolution()
+  for d in [arabic, fullwidth]
+    assertEq(outcome(d), yaml.strTag)
+    assertEq(outcome(s"1$d"), yaml.strTag)
+    assertEq(outcome(s"-$d"), yaml.strTag)
+    assertEq(outcome(s"$d.5"), yaml.strTag)
+    assertEq(outcome(s"1.$d"), yaml.strTag)
+    assertEq(outcome(s"1e$d"), yaml.strTag)
+    assertEq(outcome(s"0x$d"), yaml.strTag)
+    assertEq(outcome(s"0o$d"), yaml.strTag)
+  assertEq(yaml.load(s"value: $arabic").ok.get("value").asString, Some(arabic))
+  assertEq(outcome("value: 3"), yaml.mapTag)
+
+@test("a double-quoted hexadecimal escape in another script's digits is an error")
+hexEscapes()
+  assertEq(outcome("\"\\x33\""), yaml.strTag)
+  assertEq(outcome(s"\"\\x$arabic$arabic\""), "error")
+  assertEq(outcome(s"\"\\x3$fullwidth\""), "error")
+  assertEq(outcome(s"\"\\u$arabic$arabic$arabic$arabic\""), "error")
+  assertEq(outcome(s"\"\\u00$fullwidth$fullwidth\""), "error")
+  assertEq(outcome(s"\"\\U0000$arabic$arabic$arabic$arabic\""), "error")
+
+@test("a tag handle's name and a %-escape in a tag take ASCII digits only")
+tagDigits()
+  assertEq(outcome("%TAG !3! tag:x,2000:\n--- !3!a b"), "tag:x,2000:a")
+  assertEq(outcome(s"%TAG !$arabic! tag:x,2000:\n--- !$arabic!a b"), "error")
+  assertEq(outcome(s"! %$arabic$arabic a"), "error")

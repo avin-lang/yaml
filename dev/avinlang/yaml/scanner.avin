@@ -11,16 +11,19 @@ private isBlankOrBreak(c: char) -> bool = isBlank(c) || isBreak(c)
 
 private isFlowIndicator(c: char) -> bool = c == ',' || c == '[' || c == ']' || c == '{' || c == '}'
 
-private isHex(c: char) -> bool = c.isDigit || 'a' <= c <= 'f' || 'A' <= c <= 'F'
+// YAML's digits are ASCII only: ns-dec-digit ::= [#x30-#x39].
+private isDigit(c: char) -> bool = '0' <= c <= '9'
+
+private isHex(c: char) -> bool = isDigit(c) || 'a' <= c <= 'f' || 'A' <= c <= 'F'
 
 private hexValue(
     c: char
-) -> int = if c.isDigit then int(c) - int(
+) -> int = if isDigit(c) then int(c) - int(
   '0'
 ) elif 'a' <= c <= 'f' then int(c) - int('a') + 10 else int(c) - int('A') + 10
 
 // A character of a tag handle's name, and of an anchor-free word: ns-word-char.
-private isWordChar(c: char) -> bool = c.isDigit || 'a' <= c <= 'z' || 'A' <= c <= 'Z' || c == '-'
+private isWordChar(c: char) -> bool = isDigit(c) || 'a' <= c <= 'z' || 'A' <= c <= 'Z' || c == '-'
 
 // A character that may appear in a URI, `%` escapes aside: ns-uri-char.
 private isUriChar(c: char) -> bool = isWordChar(c) || "#;/?:@&=+$,_.!~*'()[]".indexOf(c) >= 0
@@ -340,14 +343,14 @@ private class Scanner(text: string)
     if name == "YAML"
       skipBlanks(true)?
       val versionStart = pos
-      while ch().isDigit
+      while isDigit(ch())
         advance()
       if pos == versionStart || ch() != '.' then return Err(
         fault("a %YAML directive's version must be two numbers joined by '.'")
       )
       advance()
       val minorStart = pos
-      while ch().isDigit
+      while isDigit(ch())
         advance()
       if pos == minorStart then return Err(
         fault("a %YAML directive's version must be two numbers joined by '.'")
@@ -595,7 +598,7 @@ private class Scanner(text: string)
       if (c == '+' || c == '-') && chomping == 1
         chomping = if c == '+' then 2 else 0
         advance()
-      elif c.isDigit && increment == 0
+      elif isDigit(c) && increment == 0
         if c == '0' then return Err(fault("a block scalar's indentation indicator must be 1 to 9"))
         increment = int(c) - int('0')
         advance()
