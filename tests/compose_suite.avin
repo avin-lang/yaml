@@ -1,0 +1,213 @@
+module tests
+
+// The yaml-test-suite's cases that carry `in.json`: each case's text is loaded under the core schema
+// and every document's tree compared with the JSON value the suite gives for it.
+import avin.fs
+import dev.avinlang.yaml
+import dev.avinlang.yaml.{Node, NodeKind}
+
+// A JSON value, as `in.json` writes one; a number is compared by its value.
+data JsonValue
+  JNull
+  JBool(value: bool)
+  JNumber(value: real)
+  JString(value: string)
+  JArray(items: Vector[JsonValue])
+  JObject(members: Vector[(string, JsonValue)])
+
+// Reads the JSON values `text` holds one after another, as `in.json` writes a stream's documents.
+class JsonReader(text: string)
+  private val cs = text.chars
+  private var i = 0
+
+  values() -> Vector[JsonValue]
+    val out = Buffer[JsonValue]()
+    space()
+    while i < cs.length
+      out.addOne(value())
+      space()
+    out.toVector
+
+  private space()
+    while i < cs.length && (cs(i) == ' ' || cs(i) == '\n' || cs(i) == '\r' || cs(i) == '\t')
+      i += 1
+
+  private word(w: string) -> bool
+    val n = w.charCount
+    if i + n <= cs.length && cs.slice(i, i + n).mkString("") == w
+      i += n
+      return true
+    false
+
+  private value() -> JsonValue
+    space()
+    val c = cs(i)
+    if c == '{'
+      i += 1
+      val members = Buffer[(string, JsonValue)]()
+      space()
+      if cs(i) == '}'
+        i += 1
+        return JObject(members.toVector)
+      while true
+        space()
+        val k = str()
+        space()
+        i += 1
+        members.addOne((k, value()))
+        space()
+        val d = cs(i)
+        i += 1
+        if d == '}' then return JObject(members.toVector)
+      JObject(members.toVector)
+    elif c == '['
+      i += 1
+      val items = Buffer[JsonValue]()
+      space()
+      if cs(i) == ']'
+        i += 1
+        return JArray(items.toVector)
+      while true
+        items.addOne(value())
+        space()
+        val d = cs(i)
+        i += 1
+        if d == ']' then return JArray(items.toVector)
+      JArray(items.toVector)
+    elif c == '"'
+      JString(str())
+    elif word("null")
+      JNull
+    elif word("true")
+      JBool(true)
+    elif word("false")
+      JBool(false)
+    else
+      val from = i
+      while (i < cs.length
+          && (
+            '0' <= cs(i) <= '9'
+              || cs(i) == '-'
+              || cs(i) == '+'
+              || cs(i) == '.'
+              || cs(i) == 'e'
+              || cs(i) == 'E'
+          ))
+        i += 1
+      JNumber(cs.slice(from, i).mkString("").toReal())
+
+  private hex4() -> int
+    var n = 0
+    for k in 0 ..< 4
+      val c = cs(i + k)
+      val d = if '0' <= c <= '9' then int(c) - int(
+        '0'
+      ) elif 'a' <= c <= 'f' then int(c) - int('a') + 10 else int(c)
+        - int('A')
+        + 10
+      n = n * 16 + d
+    i += 4
+    n
+
+  private str() -> string
+    i += 1
+    val out = StringWriter()
+    while cs(i) != '"'
+      val c = cs(i)
+      i += 1
+      if c != '\\'
+        out.writeChar(c)
+      else
+        val e = cs(i)
+        i += 1
+        e match
+          'n' -> out.writeChar('\n')
+          't' -> out.writeChar('\t')
+          'r' -> out.writeChar('\r')
+          'b' -> out.writeChar('\u{8}')
+          'f' -> out.writeChar('\u{c}')
+          'u' ->
+            var u = hex4()
+            if 0xD800 <= u <= 0xDBFF
+              i += 2
+              u = 0x10000 + (u - 0xD800) * 0x400 + (hex4() - 0xDC00)
+            out.writeChar(char(u))
+          _ -> out.writeChar(e)
+    i += 1
+    out.text
+
+// The JSON value a node stands for: a mapping's keys are their scalar text.
+toJson(n: Node) -> JsonValue
+  if n.isNull then return JNull
+  if n.asBool is Some(b) then return JBool(b)
+  if n.tag == yaml.intTag || n.tag == yaml.floatTag then return JNumber(n.asReal.get)
+  n.kind match
+    NodeKind.Scalar(v, _) -> JString(v)
+    NodeKind.Sequence(items, _) -> JArray(items.map(toJson))
+    NodeKind.Mapping(entries, _) -> JObject(
+      entries.map(e -> (e.0.text.getOrElse("?"), toJson(e.1)))
+    )
+
+// What is wrong with case `id`'s tree, or `None` where it matches `in.json`.
+compareCase(id: string) -> Option[string]
+  val dir = s"tests/suite/$id"
+  val input = fs.readText(s"$dir/in.yaml").ok.get
+  val expected = JsonReader(fs.readText(s"$dir/in.json").ok.get).values()
+  yaml.loadAll(input) match
+    Err(e) -> Some(s"failed: $e")
+    Ok(roots) ->
+      val got = roots.map(r -> sorted(toJson(r)))
+      val want = expected.map(sorted)
+      if got == want then None else Some(s"expected $want, got $got")
+
+// `v` with every object's members sorted by key, since JSON does not order them and `in.json`
+// does not always keep the YAML text's order.
+sorted(v: JsonValue) -> JsonValue = v match
+  JArray(items) -> JArray(items.map(sorted))
+  JObject(members) -> JObject(members.map(m -> (m.0, sorted(m.1))).sortBy(m -> m.0))
+  _ -> v
+
+@test("every suite case with in.json that must parse composes to the tree the JSON gives")
+suiteTrees()
+  val failures = Buffer[string]()
+  var compared = 0
+  for id in caseIds()
+    val dir = s"tests/suite/$id"
+    // Three cases that must fail carry an `in.json` too; there is no tree to compare.
+    if fs.exists(s"$dir/in.json") && !fs.exists(s"$dir/error")
+      compared += 1
+      if compareCase(id) is Some(why) then failures.addOne(s"$id: $why")
+  for f in failures
+    println(f)
+  assertEq(compared, 279)
+  assertEq(failures.length, 0)
+
+// The cases the suite reads as valid event streams whose mappings repeat a key, which YAML 1.2
+// forbids of a node tree: `2JQS` has two empty (null) keys, and in `X38W` the key `*a` is the first
+// key again.
+val duplicateKeyCases = ["2JQS", "X38W"]
+
+@test(
+  "every case that must parse also composes but those that repeat a key, and every prefix composes or fails without a trap"
+)
+suiteComposes()
+  val failures = Buffer[string]()
+  for id in caseIds()
+    val dir = s"tests/suite/$id"
+    val input = fs.readText(s"$dir/in.yaml").ok.get
+    if duplicateKeyCases.contains(id)
+      yaml.loadAll(input) match
+        Ok(_) -> failures.addOne(s"$id: composed, but repeats a key")
+        Err(e) -> if !e.message.startsWith(
+          "this mapping key is a duplicate"
+        ) then failures.addOne(s"$id: $e")
+    elif !fs.exists(s"$dir/error")
+      if yaml.loadAll(input) is Err(e) then failures.addOne(s"$id: $e")
+    val chars = input.chars
+    var k = 0
+    while k <= chars.length
+      _ = yaml.loadAll(chars.slice(0, k).mkString(""))
+      k += 1
+  for f in failures
+    println(f)
+  assertEq(failures.length, 0)

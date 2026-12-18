@@ -1,0 +1,215 @@
+module dev.avinlang.yaml
+
+import avin.collections.mutable.{Map as MutableMap, Set as MutableSet}
+
+// How text is loaded: the schema that resolves the tags of nodes written without one, and the most
+// nodes one document's aliases may stand for.
+//
+// Every alias counts the nodes of what it names, counted through the aliases inside that too, so
+// ten aliases of a node that is ten aliases of a scalar count 110. The tree itself shares each
+// aliased node and stays as small as its text, but a program that walks it, converts it or writes
+// it out visits every node an alias stands for; `maxAliasNodes` refuses a document whose aliases
+// stand for more than that many nodes (the "billion laughs" document) before anything walks it.
+data LoadOptions(schema: Schema = Schema.Core, maxAliasNodes: int = 1000000)
+
+// A document of a YAML stream: its root node, its `%YAML` directive's version and its `%TAG`
+// directives, whether it began with `---` and ended with `...`, and where it begins and ends.
+data Document(
+    root: Node,
+    version: Option[string],
+    tags: Vector[TagDirective],
+    explicitStart: bool,
+    explicitEnd: bool,
+    start: Mark,
+    end: Mark,
+)
+
+// The node tree of `text`, which holds at most one document, or the first thing wrong with it. A
+// stream with no document is an empty plain scalar: a `!!null` under the core and JSON schemas.
+load(text: string, options: LoadOptions = LoadOptions()) -> Result[Node, YamlError]
+  val composer = Composer(text, options)
+  composer.next()? match
+    None ->
+      val at = Mark(0, 1, 1)
+      Ok(Node(NodeKind.Scalar("", ScalarStyle.Plain), emptyTag(options.schema), None, at, at))
+    Some(doc) ->
+      composer.next()? match
+        Some(second) -> Err(
+          YamlError("expected a single document, but the stream has another", second.start)
+        )
+        None -> Ok(doc.root)
+
+// The root nodes of every document of `text`, or the first thing wrong with it.
+loadAll(text: string, options: LoadOptions = LoadOptions()) -> Result[Vector[Node], YamlError]
+  val docs = documents(text, options)?
+  Ok(docs.map(d -> d.root))
+
+// Every document of `text`, with its directives, or the first thing wrong with it.
+documents(text: string, options: LoadOptions = LoadOptions()) -> Result[Vector[Document], YamlError]
+  val composer = Composer(text, options)
+  val out = Buffer[Document]()
+  while true
+    composer.next()? match
+      Some(d) -> out.addOne(d)
+      None -> return Ok(out.toVector)
+  Ok(out.toVector)
+
+// The tag an empty plain scalar takes under `schema`.
+private emptyTag(schema: Schema) -> string = if schema is Failsafe then strTag else nullTag
+
+// What an anchor names: a collection still being read, which an alias may not name, or a finished
+// node and the number of nodes it stands for.
+private data Anchored
+  Unfinished
+  Finished(node: Node, count: long)
+
+// A collection being read: what its start event said, the items or entries read so far, the key of
+// an entry whose value has not come yet, the canonical texts of its keys, and the number of nodes it
+// stands for so far, itself included.
+private class Frame(
+    val mapping: bool,
+    val anchor: Option[string],
+    val tag: Option[string],
+    val style: CollectionStyle,
+    val start: Mark,
+)
+  val items = Buffer[Node]()
+  val entries = Buffer[(Node, Node)]()
+  var key: Option[Node] = None
+  val keys = MutableSet[string]()
+  var count: long = 1
+
+// Reads the documents of a YAML stream as node trees, one call of `next` at a time.
+class Composer(text: string, options: LoadOptions = LoadOptions())
+  private val parser = Parser(text)
+  private var anchors = MutableMap[string, Anchored]()
+  private val frames = Buffer[Frame]()
+  // The nodes the current document's aliases stand for so far.
+  private var aliasCount: long = 0
+  private var finished = false
+  private var failed: Option[YamlError] = None
+
+  // The next document, `None` after the last, or the first thing wrong with the text, which every
+  // later call returns too.
+  next() -> Result[Option[Document], YamlError]
+    failed match
+      Some(e) -> return Err(e)
+      None -> ()
+    if finished then return Ok(None)
+    document() match
+      Ok(d) ->
+        if d is None then finished = true
+        Ok(d)
+      Err(e) ->
+        failed = Some(e)
+        Err(e)
+
+  private event() -> Result[Event, YamlError]
+    parser.next()? match
+      Some(e) -> Ok(e)
+      None -> Err(YamlError("the stream ended inside a document", Mark(text.charCount, 1, 1)))
+
+  private document() -> Result[Option[Document], YamlError]
+    var e = event()?
+    if e.kind is StreamStart then e = event()?
+    e.kind match
+      StreamEnd -> Ok(None)
+      DocumentStart(explicit, version, tags) ->
+        anchors = MutableMap[string, Anchored]()
+        aliasCount = 0
+        val root = node()?
+        val last = event()?
+        last.kind match
+          DocumentEnd(explicitEnd) ->
+            Ok(Some(Document(root, version, tags, explicit, explicitEnd, e.start, last.end)))
+          _ -> Err(YamlError("expected the document's end", last.start))
+      _ -> Err(YamlError("expected a document", e.start))
+
+  // One node and everything inside it, read with a stack of the collections still open rather than
+  // by recursion, so nesting as deep as the text can hold is read.
+  private node() -> Result[Node, YamlError]
+    frames.clear()
+    while true
+      val e = event()?
+      val finishedNode: Option[(Node, long)] = e.kind match
+        Alias(name) -> Some(alias(name, e.start)?)
+        Scalar(anchor, tag, value, style) ->
+          val t = scalarTag(options.schema, tag, value, style, e.start)?
+          val n = Node(NodeKind.Scalar(value, style), t, anchor, e.start, e.end)
+          define(anchor, n, 1)
+          Some((n, long(1)))
+        SequenceStart(anchor, tag, style) ->
+          open(Frame(false, anchor, tag, style, e.start))
+          None
+        MappingStart(anchor, tag, style) ->
+          open(Frame(true, anchor, tag, style, e.start))
+          None
+        SequenceEnd | MappingEnd ->
+          val f = frames.remove(frames.length - 1)
+          val t = collectionTag(f.tag, f.mapping, f.start)?
+          val k = if f.mapping
+            NodeKind.Mapping(f.entries.toVector, f.style)
+          else
+            NodeKind.Sequence(f.items.toVector, f.style)
+          val n = Node(k, t, f.anchor, f.start, e.end)
+          define(f.anchor, n, f.count)
+          Some((n, f.count))
+        _ -> return Err(YamlError("expected a node", e.start))
+      if finishedNode is Some((n, count))
+        if frames.isEmpty then return Ok(n)
+        // An alias is reported where it is written, not where the node it names is.
+        val at = if e.kind is Alias(_) then e.start else n.start
+        add(frames(frames.length - 1), n, count, at)?
+    Err(YamlError("expected a node", Mark(0, 1, 1)))
+
+  private open(f: Frame)
+    if f.anchor is Some(name) then anchors(name) = Unfinished
+    frames.addOne(f)
+
+  private define(anchor: Option[string], n: Node, count: long)
+    if anchor is Some(name) then anchors(name) = Finished(n, count)
+
+  // The node the alias `*name` names and the number of nodes it stands for.
+  private alias(
+      name: string,
+      mark: Mark,
+  ) -> Result[(Node, long), YamlError] = anchors.get(name) match
+    None -> Err(YamlError(s"the alias *$name names no anchor before it", mark))
+    Some(Unfinished) -> Err(
+      YamlError(
+        s"the alias *$name is inside the node it names, and a node cannot contain itself",
+        mark,
+      )
+    )
+    Some(Finished(n, count)) ->
+      aliasCount = capped(aliasCount + count)
+      if aliasCount > long(options.maxAliasNodes) then return Err(
+        YamlError(
+          s"the document's aliases stand for more than ${options.maxAliasNodes} nodes",
+          mark,
+        )
+      )
+      Ok((n, count))
+
+  // `n` above the limit stays just above it, so counts never overflow.
+  private capped(n: long) -> long = if n > long(
+    options.maxAliasNodes
+  ) then long(options.maxAliasNodes) + 1 else n
+
+  // Adds the finished node `n`, standing for `count` nodes and read at `mark`, to the collection `f`:
+  // as an item, a key, or the value of the key before it. A key equal to one before it is an error.
+  private add(f: Frame, n: Node, count: long, mark: Mark) -> Result[unit, YamlError]
+    f.count = capped(f.count + count)
+    if !f.mapping
+      f.items.addOne(n)
+      return Ok(())
+    f.key match
+      None ->
+        if !f.keys.add(canonical(n)) then return Err(
+          YamlError("this mapping key is a duplicate of one before it", mark)
+        )
+        f.key = Some(n)
+      Some(k) ->
+        f.entries.addOne((k, n))
+        f.key = None
+    Ok(())

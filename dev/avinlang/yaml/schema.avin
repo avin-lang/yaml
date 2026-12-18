@@ -1,0 +1,237 @@
+module dev.avinlang.yaml
+
+// The tags of the YAML 1.2 schemas, in full.
+val strTag = "tag:yaml.org,2002:str"
+val seqTag = "tag:yaml.org,2002:seq"
+val mapTag = "tag:yaml.org,2002:map"
+val nullTag = "tag:yaml.org,2002:null"
+val boolTag = "tag:yaml.org,2002:bool"
+val intTag = "tag:yaml.org,2002:int"
+val floatTag = "tag:yaml.org,2002:float"
+
+// Which of the specification's schemas resolves the tags of nodes written without one.
+//
+// - `Failsafe`: every scalar is a string (`!!str`), every sequence a `!!seq` and every mapping a
+//   `!!map`.
+// - `Json`: a plain scalar must be JSON's `null`, `true`, `false`, or a JSON number, and is
+//   `!!null`, `!!bool`, `!!int` or `!!float`; any other plain scalar is an error.
+// - `Core`: a plain scalar that writes a null (`null`, `Null`, `NULL`, `~` or nothing), a boolean
+//   (`true`, `True`, `TRUE`, `false`, `False`, `FALSE`), an integer (decimal with a sign, `0o`
+//   octal, `0x` hexadecimal) or a float (decimal with a fraction or an exponent, `.inf`, `-.inf`,
+//   `.nan` in three cases each) has that type, and any other is a string.
+//
+// In every schema a quoted or block scalar with no tag, and any node tagged with the non-specific
+// `!`, is a string, a sequence or a mapping by its kind.
+data Schema
+  Failsafe
+  Json
+  Core
+
+// `tag` written short where it is one of the `tag:yaml.org,2002:` tags: `!!int`.
+private shortTag(tag: string) -> string
+  if tag.startsWith("tag:yaml.org,2002:") then "!!" + tag.stripPrefix("tag:yaml.org,2002:") else tag
+
+// The tag of a scalar with the tag `written` (None where it has none), the text `value` and the
+// style `style`, under `schema`; an error where a scalar of a schema's type has content that is not
+// one of that type's forms, or where a collection's tag is written on a scalar.
+private scalarTag(
+    schema: Schema,
+    written: Option[string],
+    value: string,
+    style: ScalarStyle,
+    mark: Mark,
+) -> Result[string, YamlError] = written match
+  Some("!") -> Ok(strTag)
+  Some(tag) ->
+    if tag == seqTag || tag == mapTag then return Err(
+      YamlError(s"a scalar cannot have the tag ${shortTag(tag)}", mark)
+    )
+    if (!(schema is Failsafe)
+        && (tag == nullTag || tag == boolTag || tag == intTag || tag == floatTag))
+      if implicitTag(schema, value) is Some(t)
+        if t == tag || tag == floatTag && t == intTag then return Ok(tag)
+      return Err(
+        YamlError(s"`$value` is not a ${shortTag(tag)} in the ${schemaName(schema)} schema", mark)
+      )
+    Ok(tag)
+  None ->
+    if !(style is ScalarStyle.Plain) then return Ok(strTag)
+    schema match
+      Failsafe -> Ok(strTag)
+      Core -> Ok(implicitTag(schema, value).getOrElse(strTag))
+      Json -> implicitTag(schema, value) match
+        Some(t) -> Ok(t)
+        None -> Err(YamlError(s"the plain scalar `$value` is not a JSON value", mark))
+
+// The tag of a sequence (`mapping` false) or a mapping with the tag `written`; an error where a
+// scalar's tag, or the other collection's, is written on it.
+private collectionTag(
+    written: Option[string],
+    mapping: bool,
+    mark: Mark,
+) -> Result[string, YamlError]
+  val own = if mapping then mapTag else seqTag
+  written match
+    None -> Ok(own)
+    Some("!") -> Ok(own)
+    Some(tag) ->
+      val other = if mapping then seqTag else mapTag
+      if (tag == other
+          || tag == strTag
+          || tag == nullTag
+          || tag == boolTag
+          || tag == intTag
+          || tag == floatTag)
+        val kind = if mapping then "mapping" else "sequence"
+        return Err(YamlError(s"a $kind cannot have the tag ${shortTag(tag)}", mark))
+      Ok(tag)
+
+private schemaName(schema: Schema) -> string = schema match
+  Failsafe -> "failsafe"
+  Json -> "JSON"
+  Core -> "core"
+
+// The tag `schema` gives the plain scalar `value`, or None where none of its types has the form:
+// always None in the failsafe schema.
+private implicitTag(schema: Schema, value: string) -> Option[string] = schema match
+  Failsafe -> None
+  Json ->
+    if value == "null" then Some(nullTag)
+    elif value == "true" || value == "false" then Some(boolTag)
+    elif jsonInt(value) then Some(intTag)
+    elif jsonFloat(value) then Some(floatTag)
+    else None
+  Core ->
+    if coreNull(value) then Some(nullTag)
+    elif coreBool(value) then Some(boolTag)
+    elif coreInt(value) then Some(intTag)
+    elif coreFloat(value) then Some(floatTag)
+    else None
+
+private coreNull(value: string) -> bool = value match
+  "" | "~" | "null" | "Null" | "NULL" -> true
+  _ -> false
+
+private coreBool(value: string) -> bool = value match
+  "true" | "True" | "TRUE" | "false" | "False" | "FALSE" -> true
+  _ -> false
+
+private byteCode(s: string, i: int) -> int = int(s.byteAt(i))
+
+private isDigit(b: int) -> bool = int('0') <= b <= int('9')
+
+private isOctal(b: int) -> bool = int('0') <= b <= int('7')
+
+private isHex(
+    b: int
+) -> bool = int('0') <= b <= int('9') || int('a') <= b <= int('f') || int('A') <= b <= int('F')
+
+// The index after the run of bytes from `i` that `p` accepts.
+private runOf(s: string, i: int, p: (int) -> bool) -> int
+  var j = i
+  while j < s.byteLength && p(byteCode(s, j))
+    j += 1
+  j
+
+// The index after a `+` or `-` at `i`, or `i` where there is none.
+private afterSign(s: string, i: int) -> int
+  if i < s.byteLength && (
+    byteCode(s, i) == int('+') || byteCode(s, i) == int('-')
+  ) then i + 1 else i
+
+// `[-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+`
+private coreInt(value: string) -> bool
+  val n = value.byteLength
+  if n > 2 && value.startsWith("0o") then return runOf(value, 2, isOctal) == n
+  if n > 2 && value.startsWith("0x") then return runOf(value, 2, isHex) == n
+  val i = afterSign(value, 0)
+  i < n && runOf(value, i, isDigit) == n
+
+// `[-+]? ( \. [0-9]+ | [0-9]+ ( \. [0-9]* )? ) ( [eE] [-+]? [0-9]+ )?`, `[-+]? \. (inf|Inf|INF)` and
+// `\. (nan|NaN|NAN)`.
+private coreFloat(value: string) -> bool
+  value match
+    ".nan" | ".NaN" | ".NAN" -> return true
+    _ -> ()
+  val n = value.byteLength
+  var i = afterSign(value, 0)
+  value.sliceFrom(i) match
+    ".inf" | ".Inf" | ".INF" -> return true
+    _ -> ()
+  if i < n && byteCode(value, i) == int('.')
+    val j = runOf(value, i + 1, isDigit)
+    if j == i + 1 then return false
+    i = j
+  else
+    val j = runOf(value, i, isDigit)
+    if j == i then return false
+    i = j
+    if i < n && byteCode(value, i) == int('.') then i = runOf(value, i + 1, isDigit)
+  exponentEnds(value, i)
+
+// Whether the text from `i` is nothing, or an exponent `[eE][-+]?[0-9]+` that ends it.
+private exponentEnds(value: string, from: int) -> bool
+  val n = value.byteLength
+  if from == n then return true
+  if !(byteCode(value, from) == int('e') || byteCode(value, from) == int('E')) then return false
+  val i = afterSign(value, from + 1)
+  val j = runOf(value, i, isDigit)
+  j > i && j == n
+
+// The index after JSON's integer part `-?(0|[1-9][0-9]*)` at the start of `value`, or -1.
+private jsonIntegerPart(value: string) -> int
+  val n = value.byteLength
+  val i = if n > 0 && byteCode(value, 0) == int('-') then 1 else 0
+  if i >= n || !isDigit(byteCode(value, i)) then return -1
+  if byteCode(value, i) == int('0') then i + 1 else runOf(value, i, isDigit)
+
+// `-? ( 0 | [1-9] [0-9]* )`
+private jsonInt(value: string) -> bool
+  val i = jsonIntegerPart(value)
+  i > 0 && i == value.byteLength
+
+// `-? ( 0 | [1-9] [0-9]* ) ( \. [0-9]* )? ( [eE] [-+]? [0-9]+ )?`
+private jsonFloat(value: string) -> bool
+  var i = jsonIntegerPart(value)
+  if i < 0 then return false
+  if i < value.byteLength && byteCode(value, i) == int('.') then i = runOf(value, i + 1, isDigit)
+  exponentEnds(value, i)
+
+// The integer an `!!int` scalar's text writes, in any of the core schema's forms.
+private intValue(value: string) -> Option[BigInt]
+  if value.startsWith("0o") then return BigInt.parse(value.sliceFrom(2), 8)
+  if value.startsWith("0x") then return BigInt.parse(value.sliceFrom(2), 16)
+  BigInt.parse(value.stripPrefix("+"))
+
+// The number a `!!float` scalar's text writes: `.inf` and `.nan` in their cases, and a decimal
+// number, which is an infinity where it is too large to be finite.
+private floatValue(value: string) -> Option[real]
+  value match
+    ".nan" | ".NaN" | ".NAN" -> return Some(real.NaN)
+    ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" -> return Some(real.PositiveInfinity)
+    "-.inf" | "-.Inf" | "-.INF" -> return Some(real.NegativeInfinity)
+    _ -> ()
+  if !coreFloat(value) && !coreInt(value) then return None
+  if value.startsWith("0o") || value.startsWith("0x") then return intValue(value).map(
+    n -> realOf(n)
+  )
+  // A fraction point with no digit after it (`1.`, `1.e5`) takes a zero, and a `+` goes.
+  val text = value.stripPrefix("+")
+  val dot = text.indexOf('.')
+  val digits = if dot >= 0 && (dot + 1 == text.byteLength || !isDigit(byteCode(text, dot + 1)))
+    text.sliceUntil(dot + 1) + "0" + text.sliceFrom(dot + 1)
+  else
+    text
+  val leading = if digits.startsWith(".") then "0" + digits elif digits.startsWith(
+    "-."
+  ) then "-0" + digits.sliceFrom(1) else digits
+  leading.toRealOption() match
+    Some(x) -> Some(x)
+    None -> Some(if leading.startsWith("-") then real.NegativeInfinity else real.PositiveInfinity)
+
+// `n` as the nearest `real`.
+private realOf(n: BigInt) -> real
+  if n.toLongOption is Some(v) then return real(v)
+  n.toString().toRealOption().getOrElse(
+    if n.sign < 0 then real.NegativeInfinity else real.PositiveInfinity
+  )

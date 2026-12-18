@@ -30,10 +30,12 @@ text ─► reader ─► scanner ─► tokens ─► parser ─► events ─�
   scalars where the syntax leaves a node out (`key:` with no value, `- ` with no entry, `? a` with
   no `:`), and checks the document-level rules: one `%YAML` per document, no handle declared twice,
   directives only after a document that ended with `...`.
-- **Composer, schema, emitter, typed decoding**: later stages. The composer builds a node tree from
-  the events (anchors and aliases resolved into shared nodes); the schema resolves untagged plain
-  scalars to the core schema's types; the emitter writes events back to text; typed decoding reads
-  a program's own types from a node tree as the json package does.
+- **Composer** (`composer.avin`, `node.avin`): builds a node tree from the events, resolving aliases
+  into shared nodes, every tag through the schema, and checking that keys are unique. See
+  [The node tree](#the-node-tree).
+- **Schema** (`schema.avin`): the failsafe, JSON and core schemas of chapter 10.
+- **Emitter, typed decoding**: later stages. The emitter writes events back to text; typed decoding
+  reads a program's own types from a node tree as the json package does.
 
 ### Hand-written, not combinators
 
@@ -94,6 +96,94 @@ its elements are `Result[Event, YamlError]` and an error is the last element. Th
 pull parser, since the composer and a streaming decoder want to pull one event at a time without
 allocating list cells; `lazyEvents` is the lazy view over it, and `events` the strict one.
 
+## The node tree
+
+```
+data Node(kind: NodeKind, tag: string, anchor: Option[string], start: Mark, end: Mark)
+
+data NodeKind
+  Scalar(value: string, style: ScalarStyle)
+  Sequence(items: Vector[Node], style: CollectionStyle)
+  Mapping(entries: Vector[(Node, Node)], style: CollectionStyle)
+
+data Document(root: Node, version: Option[string], tags: Vector[TagDirective],
+              explicitStart: bool, explicitEnd: bool, start: Mark, end: Mark)
+
+data Schema
+  Failsafe
+  Json
+  Core
+
+data LoadOptions(schema: Schema = Core, maxAliasNodes: int = 1000000)
+```
+
+A `Node` has the shape of an `Event`: what it is (`kind`), and what every node has beside it. Every
+node's `tag` is resolved in full, so a program never meets a node without one. A scalar keeps its
+content as text and is read by its tag; a mapping keeps its entries in the order written.
+
+The API:
+
+- `load(text, options) -> Result[Node, YamlError]`: the root of a stream of at most one document;
+  a second document is an error at its start, and a stream with no document is an empty plain
+  scalar (`!!null` under the core and JSON schemas, `!!str` under failsafe).
+- `loadAll(text, options) -> Result[Vector[Node], YamlError]`: every document's root.
+- `documents(text, options) -> Result[Vector[Document], YamlError]`: every document with its
+  directives and markers.
+- `Composer(text, options)` with `next() -> Result[Option[Document], YamlError]`: one document at a
+  time; `None` after the last; after an error every later call returns the same error.
+- On a `Node`: `isNull`, `asBool`, `asLong`, `asInt`, `asBigInt`, `asReal` (each `None` where the
+  tag is not that type's), `asString` (a `!!str`'s content), `text` (any scalar's content),
+  `asVector`, `asEntries`, `get(key: string)` (the entry whose key is that `!!str`), `get(key:
+  Node)` (the entry whose key is equivalent), `get(index)`, `apply` for each (a trap where there is
+  none), `has`, `keys`, `size`, `isScalar`/`isSequence`/`isMapping`, and `equivalent(other)`.
+- The tags as constants: `strTag`, `seqTag`, `mapTag`, `nullTag`, `boolTag`, `intTag`, `floatTag`.
+
+### Resolving tags
+
+- A node tagged with the non-specific `!` is `!!str`, `!!seq` or `!!map` by its kind; so is an
+  untagged quoted or block scalar, or an untagged collection, in every schema.
+- An untagged plain scalar: under **failsafe** it is `!!str`. Under **JSON** it must be `null`,
+  `true`, `false`, `-?(0|[1-9][0-9]*)` (`!!int`) or that with a fraction or exponent (`!!float`);
+  anything else, the empty scalar included, is an error. Under **core** it is `!!null` for `null`,
+  `Null`, `NULL`, `~` and the empty scalar; `!!bool` for `true`/`false` in their three cases; `!!int`
+  for `[-+]?[0-9]+`, `0o[0-7]+` and `0x[0-9a-fA-F]+`; `!!float` for `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)
+  ([eE][-+]?[0-9]+)?`, `[-+]?\.(inf|Inf|INF)` and `\.(nan|NaN|NAN)`; anything else is `!!str`.
+- A written tag is kept. Under the core and JSON schemas a scalar tagged `!!null`, `!!bool`,
+  `!!int` or `!!float` must have one of that type's forms in the schema (`!!float` also takes an
+  integer's), or it is an error at the node; other tags (`!point`, `!!set`, a `%TAG` prefix's) are
+  not checked. In every schema `!!seq` and `!!map` on a scalar, and a scalar's tag or the other
+  collection's on a collection, are errors.
+- `asLong` reads an `!!int` in any core form (`0o17` is 15); a value beyond a `long` is `None` there
+  and whole in `asBigInt`. `asReal` reads `.inf` and `.nan`, and a decimal too large to be finite is
+  an infinity.
+
+YAML 1.1's other words (`yes`, `on`, `0b1`, `1_000`, sexagesimals) and the `<<` merge key are not
+part of 1.2's schemas and read as strings.
+
+### Anchors and aliases
+
+An alias is the node its anchor names: the same `Node` value, anchor and marks included, so a tree
+is no larger than its text. An anchor names the latest node written with it before the alias
+(`&a [&a x, *a]` is `[x, x]`); anchors do not carry into the next document. An alias with no anchor
+before it is an error at the alias. An alias inside the node it names (`&a [*a]`) is an error: a
+node tree of immutable values cannot hold a cycle, and a cyclic document has no JSON-like reading.
+
+**The alias limit.** A program that walks, converts or writes out a tree visits every node an alias
+stands for, so a few lines (the "billion laughs" document, nine levels of nine aliases) can stand
+for a billion nodes. Each alias counts the nodes of what it names, counting through the aliases
+inside it, and a document whose aliases together stand for more than `maxAliasNodes` (default one
+million) is an error at the alias that passes it. Nodes written out count for nothing, so a large
+document with no aliases is never refused; the count starts again in each document.
+
+### Unique keys
+
+Two equal keys in one mapping are an error at the second, where an alias key is reported at the
+alias. Keys are equal as YAML compares nodes (`Node.equivalent`): the same tag, and for scalars the
+same value of it (`1` and `0x1` are one `!!int`, `~` and the empty scalar one `!!null`, `1.0` and
+`1.` one `!!float`, `.nan` equal to itself), sequences equal item by item, mappings equal entries in
+any order; style, anchors and marks do not count. Each mapping keeps a set of its keys' canonical
+texts, so the check costs one hash lookup per key.
+
 ## Positions and errors
 
 `Mark(offset, line, column)`: the offset in characters from the start of the text, counted from
@@ -138,9 +228,17 @@ These are the places the classic scanner/parser departs from YAML 1.2.2, and wha
 ## The yaml-test-suite
 
 The official suite (github.com/yaml/yaml-test-suite, data release `data-2022-01-17`, MIT licence) is
-vendored under `tests/suite/` with its `LICENSE`: for each case only `in.yaml`, `test.event`, the
+vendored under `tests/suite/` with its `LICENSE`: for each case only `in.yaml`, `test.event`, `in.json`, the
 `error` marker and the `===` name. `tests/suite.avin` writes our events in the suite's notation
 (`+STR`, `+DOC ---`, `+MAP {} &a <tag>`, `=VAL :plain`, `=ALI *a`, …) and compares them with
 `test.event`; a case with `error` must fail.
 
 **All 402 cases pass** (307 that must parse, 95 that must fail). There are no pinned failures.
+
+Each case's `in.json`, where the suite gives one, is vendored too. `tests/compose_suite.avin` loads
+every case that must parse and compares each document's tree, read as JSON (null, booleans, numbers
+by value, strings, arrays, objects by key), with it: all 279 such cases match. Every case that must
+parse also composes, but two: `2JQS` (two empty keys) and `X38W` (the alias key `*a` is the first key
+again) are valid event streams whose mappings repeat a key, which 1.2 forbids of a node tree, and
+the test requires their duplicate-key error. Every prefix of every case composes or fails without a
+trap.

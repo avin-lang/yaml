@@ -1,7 +1,20 @@
 module tests
 
-// The README's example, as written there.
+// The README's examples, as written there.
 import dev.avinlang.yaml
+import dev.avinlang.yaml.{LoadOptions, Schema}
+
+@test("the README's loading example reads the tree by key, and the schema option is accepted")
+readmeLoad()
+  val config = yaml.load("name: app\nport: 0x1F90\nhosts: [a, b]").ok.get
+  assertEq(config("name").asString.get, "app")
+  assertEq(config("port").asLong.get, long(8080))
+  assertEq(config("hosts").size, 2)
+  assertEq(yaml.load("port: 0x1F90", LoadOptions(schema = Schema.Json)).isErr, true)
+  assertEq(
+    yaml.load("port: 8080", LoadOptions(schema = Schema.Failsafe)).ok.get("port").asString,
+    Some("8080"),
+  )
 
 @test("the README's events example reads the stream and an error displays with its place")
 readmeEvents()

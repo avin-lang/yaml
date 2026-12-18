@@ -1,0 +1,521 @@
+module tests
+
+// The composer and the schemas: tag resolution under each schema, anchors and aliases, the alias
+// limit, unique keys, and the read API.
+import dev.avinlang.yaml
+
+import dev.avinlang.yaml.{
+  Composer, LoadOptions, Node, NodeKind, Schema, ScalarStyle, CollectionStyle, TagDirective
+}
+
+val core = LoadOptions()
+val json = LoadOptions(schema = Schema.Json)
+val failsafe = LoadOptions(schema = Schema.Failsafe)
+
+// The node `text` loads to, which must load.
+node(text: string, options: LoadOptions = core) -> Node = yaml.load(text, options).ok.get
+
+// The tag of the scalar `text` written plain at the top of a document.
+tagOf(text: string, options: LoadOptions = core) -> string = node(text, options).tag
+
+// The error `text` fails with, as it displays.
+errorOf(text: string, options: LoadOptions = core) -> string = yaml.load(text, options) match
+  Ok(_) -> "loaded"
+  Err(e) -> s"$e"
+
+// --- core schema ---
+
+@test("core: the null forms are !!null, and other cases of them are strings")
+coreNull()
+  for t in ["~", "null", "Null", "NULL"]
+    assertEq(tagOf(t), yaml.nullTag)
+  assertEq(node("a:")("a").tag, yaml.nullTag)
+  assertEq(node("a:")("a").isNull, true)
+  for t in ["nULL", "nul", "None", "~~"]
+    assertEq(tagOf(t), yaml.strTag)
+
+@test("core: the boolean forms are !!bool, and the 1.1 words are strings")
+coreBool()
+  for t in ["true", "True", "TRUE"]
+    assertEq(node(t).asBool, Some(true))
+  for t in ["false", "False", "FALSE"]
+    assertEq(node(t).asBool, Some(false))
+  for t in ["tRUE", "yes", "no", "on", "off", "y", "n"]
+    assertEq(tagOf(t), yaml.strTag)
+
+@test("core: decimal, octal and hexadecimal integers are !!int with their values")
+coreInt()
+  assertEq(node("0").asLong, Some(long(0)))
+  assertEq(node("-17").asLong, Some(long(-17)))
+  assertEq(node("+3").asLong, Some(long(3)))
+  assertEq(node("007").asLong, Some(long(7)))
+  assertEq(node("0o17").asLong, Some(long(15)))
+  assertEq(node("0o0").asLong, Some(long(0)))
+  assertEq(node("0x1F").asLong, Some(long(31)))
+  assertEq(node("0xff").asLong, Some(long(255)))
+  assertEq(node("0xDeadBeef").asLong, Some(long(3735928559)))
+
+@test("core: text near the integer forms is a string")
+coreIntNeighbours()
+  for t in [
+    "0o",
+    "0x",
+    "0o8",
+    "0xg",
+    "-0x1",
+    "+0o7",
+    "0O7",
+    "0X1",
+    "1_000",
+    "1,000",
+    "+",
+    "-1-",
+    "12a",
+  ]
+    assertEq(tagOf(t), yaml.strTag)
+
+@test("core: an integer beyond a long is still an !!int, read as a BigInt")
+coreBigInt()
+  val n = node("123456789012345678901234567890")
+  assertEq(n.tag, yaml.intTag)
+  assertEq(n.asLong, None)
+  assertEq(n.asBigInt.get.toString(), "123456789012345678901234567890")
+  assertEq(node("9223372036854775807").asLong, Some(long(9223372036854775807)))
+  assertEq(node("-9223372036854775808").asLong, Some(long(-9223372036854775807) - 1))
+  assertEq(node("9223372036854775808").asLong, None)
+  assertEq(node("2147483648").asInt, None)
+  assertEq(node("2147483647").asInt, Some(2147483647))
+
+@test("core: decimal fractions, exponents, infinities and NaN are !!float")
+coreFloat()
+  assertEq(node("1.5").asReal, Some(1.5))
+  assertEq(node("-.5").asReal, Some(-0.5))
+  assertEq(node("+1.").asReal, Some(1.0))
+  assertEq(node("1e3").asReal, Some(1000.0))
+  assertEq(node("1.e2").asReal, Some(100.0))
+  assertEq(node(".5E-1").asReal, Some(0.05))
+  assertEq(node("-2.5e+1").asReal, Some(-25.0))
+  assertEq(node(".inf").asReal, Some(real.PositiveInfinity))
+  assertEq(node("+.Inf").asReal, Some(real.PositiveInfinity))
+  assertEq(node("-.INF").asReal, Some(real.NegativeInfinity))
+  for t in [".nan", ".NaN", ".NAN"]
+    assertEq(node(t).asReal.get.isNaN, true)
+  assertEq(node("1e400").asReal, Some(real.PositiveInfinity))
+  assertEq(node("-1e400").asReal, Some(real.NegativeInfinity))
+  for t in ["1.5", ".inf", ".nan", "1e3", "0."]
+    assertEq(tagOf(t), yaml.floatTag)
+
+@test("core: text near the float forms is a string")
+coreFloatNeighbours()
+  for t in [
+    ".",
+    "e3",
+    "1e",
+    "1e+",
+    ".e1",
+    "-.nan",
+    "+.nan",
+    ".infinity",
+    "inf",
+    "nan",
+    "1.2.3",
+    "..5",
+    ".Nan",
+    ".iNF",
+    "1.5x",
+  ]
+    assertEq(tagOf(t), yaml.strTag)
+
+@test("core: an !!int reads as a real too, and other nodes read as no number")
+coreConversions()
+  assertEq(node("42").asReal, Some(42.0))
+  assertEq(node("0x10").asReal, Some(16.0))
+  assertEq(node("1.5").asLong, None)
+  assertEq(node("abc").asLong, None)
+  assertEq(node("abc").asReal, None)
+  assertEq(node("abc").asBool, None)
+  assertEq(node("[1]").asLong, None)
+  assertEq(node("'1'").asLong, None)
+
+@test("core: quoted and block scalars are strings whatever they hold")
+coreQuotedIsString()
+  for t in ["'1'", "\"true\"", "'~'", "\"\"", "|\n  1\n", ">\n  null\n"]
+    assertEq(tagOf(t), yaml.strTag)
+  assertEq(node("'1'").asString, Some("1"))
+
+// --- tags written ---
+
+@test("a written core tag is checked against its type's forms")
+writtenCoreTags()
+  assertEq(node("!!int 0x10").asLong, Some(long(16)))
+  assertEq(node("!!float 1").asReal, Some(1.0))
+  assertEq(node("!!float 1").tag, yaml.floatTag)
+  assertEq(node("!!null ~").isNull, true)
+  assertEq(node("!!null").isNull, true)
+  assertEq(node("!!bool True").asBool, Some(true))
+  assertEq(node("!!str 1").asString, Some("1"))
+  assertEq(node("!!str").asString, Some(""))
+  assertEq(node("!!int '7'").asLong, Some(long(7)))
+  assertEq(errorOf("!!int foo"), "`foo` is not a !!int in the core schema at line 1, column 1")
+  assertEq(errorOf("a: !!int 1.5"), "`1.5` is not a !!int in the core schema at line 1, column 4")
+  assertEq(errorOf("!!bool yes"), "`yes` is not a !!bool in the core schema at line 1, column 1")
+  assertEq(errorOf("!!null 0"), "`0` is not a !!null in the core schema at line 1, column 1")
+  assertEq(errorOf("!!float abc"), "`abc` is not a !!float in the core schema at line 1, column 1")
+
+@test("the non-specific ! makes a string, a sequence or a mapping by the node's kind")
+nonSpecificTag()
+  assertEq(tagOf("! 1"), yaml.strTag)
+  assertEq(tagOf("! true"), yaml.strTag)
+  assertEq(tagOf("! [a]"), yaml.seqTag)
+  assertEq(tagOf("! {a: b}"), yaml.mapTag)
+  assertEq(tagOf("! 1", json), yaml.strTag)
+  assertEq(tagOf("! foo", json), yaml.strTag)
+
+@test("local tags, verbatim tags and %TAG handles are kept as resolved, unchecked")
+otherTags()
+  assertEq(tagOf("!point 1"), "!point")
+  assertEq(node("!point 1").text, Some("1"))
+  assertEq(tagOf("!<tag:example.com,2000:x> y"), "tag:example.com,2000:x")
+  assertEq(tagOf("%TAG !e! tag:example.com,2000:\n---\n!e!foo x"), "tag:example.com,2000:foo")
+  assertEq(tagOf("%TAG !! tag:example.com,2000:\n---\n!!int x"), "tag:example.com,2000:int")
+  assertEq(tagOf("!!set {a, b}"), "tag:yaml.org,2002:set")
+  assertEq(tagOf("!point [1, 2]"), "!point")
+
+@test(
+  "a collection's tag on a scalar, and a scalar's or the other collection's on a collection, are errors"
+)
+kindMismatch()
+  assertEq(errorOf("!!seq a"), "a scalar cannot have the tag !!seq at line 1, column 1")
+  assertEq(errorOf("!!map a"), "a scalar cannot have the tag !!map at line 1, column 1")
+  assertEq(errorOf("!!map [a]"), "a sequence cannot have the tag !!map at line 1, column 1")
+  assertEq(errorOf("!!str [a]"), "a sequence cannot have the tag !!str at line 1, column 1")
+  assertEq(errorOf("x: !!seq {a: b}"), "a mapping cannot have the tag !!seq at line 1, column 4")
+  assertEq(errorOf("!!int {a: b}"), "a mapping cannot have the tag !!int at line 1, column 1")
+  assertEq(errorOf("!!seq a", failsafe), "a scalar cannot have the tag !!seq at line 1, column 1")
+  assertEq(tagOf("!!seq [a]"), yaml.seqTag)
+  assertEq(tagOf("!!map {a: b}"), yaml.mapTag)
+
+// --- JSON schema ---
+
+@test("json: JSON's null, booleans and numbers resolve")
+jsonResolves()
+  assertEq(tagOf("null", json), yaml.nullTag)
+  assertEq(node("true", json).asBool, Some(true))
+  assertEq(node("false", json).asBool, Some(false))
+  assertEq(node("0", json).asLong, Some(long(0)))
+  assertEq(node("-12", json).asLong, Some(long(-12)))
+  assertEq(node("1.5", json).asReal, Some(1.5))
+  assertEq(node("-0.5e-2", json).asReal, Some(-0.005))
+  assertEq(node("1e3", json).asReal, Some(1000.0))
+  assertEq(node("1.", json).asReal, Some(1.0))
+  assertEq(tagOf("1e3", json), yaml.floatTag)
+  assertEq(tagOf("'x'", json), yaml.strTag)
+  assertEq(tagOf("[1, \"a\"]", json), yaml.seqTag)
+
+@test("json: any other plain scalar is an error")
+jsonRejects()
+  for t in [
+    "Null",
+    "~",
+    "True",
+    "0x1",
+    "0o7",
+    "01",
+    "+1",
+    ".5",
+    "-.5",
+    ".inf",
+    ".nan",
+    "foo",
+    "-0-",
+    "1e",
+  ]
+    assertEq(errorOf(t, json), s"the plain scalar `$t` is not a JSON value at line 1, column 1")
+  assertEq(errorOf("a:", json), "the plain scalar `a` is not a JSON value at line 1, column 1")
+  assertEq(errorOf("\"a\":", json), "the plain scalar `` is not a JSON value at line 1, column 5")
+  assertEq(
+    errorOf("!!int 0x1", json),
+    "`0x1` is not a !!int in the JSON schema at line 1, column 1",
+  )
+  assertEq(node("!!float 1", json).asReal, Some(1.0))
+
+// --- failsafe schema ---
+
+@test("failsafe: every untagged scalar is a string, and core tags go unchecked")
+failsafeStrings()
+  for t in ["1", "null", "true", "~", "1.5", ".inf", "", "0x1"]
+    assertEq(tagOf(t, failsafe), yaml.strTag)
+  assertEq(tagOf("[1]", failsafe), yaml.seqTag)
+  assertEq(tagOf("{a: 1}", failsafe), yaml.mapTag)
+  assertEq(tagOf("!!int foo", failsafe), yaml.intTag)
+  assertEq(yaml.load("", failsafe).ok.get.tag, yaml.strTag)
+
+// --- anchors and aliases ---
+
+@test("an alias is the node its anchor names")
+aliasShares()
+  val n = node("a: &x [1, 2]\nb: *x")
+  assertEq(n("b"), n("a"))
+  assertEq(n("b").anchor, Some("x"))
+  assertEq(n("b").start, n("a").start)
+  assertEq(node("- &s hi\n- *s")(1).text, Some("hi"))
+
+@test("an alias with no anchor before it is an error at the alias")
+undefinedAlias()
+  assertEq(
+    errorOf("a: 1\nb: *nope"),
+    "the alias *nope names no anchor before it at line 2, column 4",
+  )
+  assertEq(errorOf("- *a\n- &a x"), "the alias *a names no anchor before it at line 1, column 3")
+
+@test("anchors do not reach into a later document")
+anchorsPerDocument()
+  val r = yaml.loadAll("--- &a x\n--- *a")
+  assertEq(r.isErr, true)
+  assertEq(s"${r.err.get}", "the alias *a names no anchor before it at line 2, column 5")
+
+@test("an alias inside the node it names is an error")
+recursiveAlias()
+  assertEq(
+    errorOf("&a [*a]"),
+    "the alias *a is inside the node it names, and a node cannot contain itself at line 1, column 5",
+  )
+  assertEq(
+    errorOf("&m\nk: *m"),
+    "the alias *m is inside the node it names, and a node cannot contain itself at line 2, column 4",
+  )
+
+@test("an anchor written again names the later node from there on")
+anchorRedefined()
+  val n = node("- &a one\n- *a\n- &a two\n- *a")
+  assertEq(n(1).text, Some("one"))
+  assertEq(n(3).text, Some("two"))
+  assertEq(node("&a [&a x, *a]")(1).text, Some("x"))
+  assertEq(node("- &a [&a x]\n- *a")(1).isSequence, true)
+
+@test("the billion laughs document is refused at the alias that passes the limit")
+billionLaughs()
+  val text = StringWriter()
+  text.write("a: &a [lol, lol, lol, lol, lol, lol, lol, lol, lol]\n")
+  val names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+  for k in 1 ..< names.length
+    val p = names(k - 1)
+    text.write(s"${names(k)}: &${names(k)} [*$p, *$p, *$p, *$p, *$p, *$p, *$p, *$p, *$p]\n")
+  val e = yaml.load(text.text).err.get
+  assertEq(e.message, "the document's aliases stand for more than 1000000 nodes")
+  assertEq(e.line < 10, true)
+
+@test("the alias limit counts what each alias stands for, and allows exactly the limit")
+aliasLimit()
+  // `*x` stands for three nodes: the sequence and its two items.
+  val text = "a: &x [1, 2]\nb: *x\nc: *x"
+  assertEq(yaml.load(text, LoadOptions(maxAliasNodes = 6)).isOk, true)
+  assertEq(
+    errorOf(text, LoadOptions(maxAliasNodes = 5)),
+    "the document's aliases stand for more than 5 nodes at line 3, column 4",
+  )
+  // Nodes written out count for nothing; only aliases do.
+  assertEq(yaml.load("[1, 2, 3, [4, 5]]", LoadOptions(maxAliasNodes = 0)).isOk, true)
+  assertEq(
+    errorOf("- &s x\n- *s", LoadOptions(maxAliasNodes = 0)),
+    "the document's aliases stand for more than 0 nodes at line 2, column 3",
+  )
+  // The count starts again in each document.
+  assertEq(
+    yaml.loadAll("--- [&s x, *s]\n--- [&s x, *s]", LoadOptions(maxAliasNodes = 1)).isOk,
+    true,
+  )
+
+@test("an alias of a node holding aliases counts what those stand for too")
+aliasLimitNested()
+  // `*b` stands for the sequence and the two scalars its aliases name: 3; with `*a` twice, 5 in all.
+  val text = "- &a x\n- &b [*a, *a]\n- *b"
+  assertEq(yaml.load(text, LoadOptions(maxAliasNodes = 5)).isOk, true)
+  assertEq(yaml.load(text, LoadOptions(maxAliasNodes = 4)).isErr, true)
+
+// --- unique keys ---
+
+@test("a key written twice in a mapping is an error at the second")
+duplicateKeys()
+  assertEq(
+    errorOf("a: 1\na: 2"),
+    "this mapping key is a duplicate of one before it at line 2, column 1",
+  )
+  assertEq(
+    errorOf("{a: 1, b: 2, a: 3}"),
+    "this mapping key is a duplicate of one before it at line 1, column 14",
+  )
+  assertEq(
+    errorOf("x:\n  a: 1\n  'a': 2"),
+    "this mapping key is a duplicate of one before it at line 3, column 3",
+  )
+  assertEq(
+    errorOf("? a\n? a"),
+    "this mapping key is a duplicate of one before it at line 2, column 3",
+  )
+
+@test("keys compare by tag and value, not by how they are written")
+duplicateByValue()
+  for t in [
+    "1: a\n0x1: b",
+    "1: a\n+1: b",
+    "8: a\n0o10: b",
+    "~: a\nnull: b",
+    ": a\n~: b",
+    "true: a\nTrue: b",
+    "1.0: a\n1.: b",
+    ".nan: a\n.NaN: b",
+    "0.0: a\n-0.0: b",
+    ".inf: a\n+.inf: b",
+    "!!int 1: a\n1: b",
+  ]
+    assertEq(errorOf(t).startsWith("this mapping key is a duplicate"), true)
+  for t in [
+    "1: a\n'1': b",
+    "1: a\n1.0: b",
+    "a: 1\n!x a: 2",
+    "true: a\n'true': b",
+    "null: a\n'null': b",
+    "0.0: a\n0: b",
+  ]
+    assertEq(errorOf(t), "loaded")
+
+@test("collection keys compare by content: sequences in order, mappings in any order")
+duplicateCollections()
+  assertEq(
+    errorOf("? [a, b]\n: 1\n? [a, b]\n: 2"),
+    "this mapping key is a duplicate of one before it at line 3, column 3",
+  )
+  assertEq(
+    errorOf("? {a: 1, b: 2}\n: x\n? {b: 2, a: 1}\n: y"),
+    "this mapping key is a duplicate of one before it at line 3, column 3",
+  )
+  assertEq(errorOf("? [a, b]\n: 1\n? [b, a]\n: 2"), "loaded")
+  assertEq(errorOf("? [a]\n: 1\n? [a, a]\n: 2"), "loaded")
+  assertEq(errorOf("? {a: 1}\n: x\n? {a: 2}\n: y"), "loaded")
+  assertEq(errorOf("? [ab]\n: 1\n? [a, b]\n: 2"), "loaded")
+
+@test("an alias key that repeats a key is an error at the alias")
+duplicateAliasKey()
+  assertEq(
+    errorOf("&k a: 1\n*k : 2"),
+    "this mapping key is a duplicate of one before it at line 2, column 1",
+  )
+
+@test("the same keys in different mappings are not duplicates")
+keysPerMapping()
+  assertEq(errorOf("- a: 1\n- a: 2\n- {a: 3}"), "loaded")
+  assertEq(errorOf("a: {a: {a: 1}}"), "loaded")
+  assertEq(errorOf("x: {a: 1}\ny: {a: 2}"), "loaded")
+
+@test("failsafe keys compare as strings")
+failsafeKeys()
+  assertEq(errorOf("1: a\n0x1: b", failsafe), "loaded")
+  assertEq(errorOf("1: a\n1: b", failsafe).startsWith("this mapping key is a duplicate"), true)
+
+// --- the read API ---
+
+@test("load reads one document; an empty stream is an empty null scalar")
+loadOne()
+  assertEq(node("").isNull, true)
+  assertEq(node("# only a comment\n").isNull, true)
+  assertEq(node("--- x").text, Some("x"))
+  assertEq(
+    errorOf("a\n--- b"),
+    "expected a single document, but the stream has another at line 2, column 1",
+  )
+  assertEq(errorOf("[a"), "the text ended inside a flow collection at line 1, column 3")
+
+@test("loadAll reads every document's root, and documents their directives too")
+loadAllDocuments()
+  val roots = yaml.loadAll("a\n--- b\n...\n--- c").ok.get
+  assertEq(roots.map(r -> r.text.get), ["a", "b", "c"])
+  assertEq(yaml.loadAll("").ok.get.length, 0)
+  val docs = yaml.documents("%YAML 1.2\n%TAG !e! tag:e.com:\n--- x\n...\ny").ok.get
+  assertEq(docs.length, 2)
+  assertEq(docs(0).version, Some("1.2"))
+  assertEq(docs(0).tags, [TagDirective("!e!", "tag:e.com:")])
+  assertEq(docs(0).explicitStart, true)
+  assertEq(docs(0).explicitEnd, true)
+  assertEq(docs(1).version, None)
+  assertEq(docs(1).explicitStart, false)
+  assertEq(docs(1).explicitEnd, false)
+  assertEq(docs(1).root.text, Some("y"))
+  assertEq(
+    yaml.loadAll("--- x\n--- !!int y").err.get.message,
+    "`y` is not a !!int in the core schema",
+  )
+
+@test("a Composer hands out one document per call, then None, and repeats an error")
+composerPull()
+  val c = Composer("a\n--- b")
+  assertEq(c.next().ok.get.get.root.text, Some("a"))
+  assertEq(c.next().ok.get.get.root.text, Some("b"))
+  assertEq(c.next().ok.get, None)
+  assertEq(c.next().ok.get, None)
+  val bad = Composer("a\n--- *x\n--- c")
+  assertEq(bad.next().ok.get.get.root.text, Some("a"))
+  val e = bad.next().err.get
+  assertEq(bad.next().err.get, e)
+
+@test("a mapping keeps its order and is read by key; a sequence by index")
+readMapping()
+  val n = node("z: 1\na: [x, y]\nm: {k: v}\n1: one")
+  assertEq(n.isMapping, true)
+  assertEq(n.size, 4)
+  assertEq(n.keys.map(k -> k.text.get), ["z", "a", "m", "1"])
+  assertEq(n("z").asLong, Some(long(1)))
+  assertEq(n("a").isSequence, true)
+  assertEq(n("a").size, 2)
+  assertEq(n("a")(1).asString, Some("y"))
+  assertEq(n("m")("k").asString, Some("v"))
+  assertEq(n.has("a"), true)
+  assertEq(n.has("q"), false)
+  assertEq(n.get("1"), None)
+  assertEq(n.get(node("1")).get.asString, Some("one"))
+  assertEq(n.get(node("0x1")).get.asString, Some("one"))
+  assertEq(n("a").get(2), None)
+  assertEq(n("a").get(-1), None)
+  assertEq(n.get(0), None)
+  assertEq(n("a").get("x"), None)
+  assertEq(n("z").size, 0)
+  assertEq(n("z").keys.length, 0)
+  assertEq(n("z").asVector, None)
+  assertEq(n("z").asEntries, None)
+  assertEq(n.asEntries.get.length, 4)
+  assertEq(n("a").asVector.get.length, 2)
+  assertEq(n("a").text, None)
+
+@test("nodes keep their style, anchor and marks")
+styleAndMarks()
+  val n = node("a: &q 'x'\nb: [1]\nc: |\n  t\n")
+  assertEq(n("a").kind, NodeKind.Scalar("x", ScalarStyle.SingleQuoted))
+  assertEq(n("a").anchor, Some("q"))
+  assertEq(n("a").start.line, 1)
+  // A node begins at its properties: the anchor, here.
+  assertEq(n("a").start.column, 4)
+  assertEq(n("b").kind is NodeKind.Sequence(_, CollectionStyle.Flow), true)
+  assertEq(n.kind is NodeKind.Mapping(_, CollectionStyle.Block), true)
+  assertEq(n("c").kind, NodeKind.Scalar("t\n", ScalarStyle.Literal))
+  assertEq(n("b").start.column, 4)
+  assertEq(n("b").end.column, 7)
+
+@test("equivalent compares tag and value, not style, anchor or marks")
+equivalence()
+  assertEq(node("0x1f").equivalent(node("31")), true)
+  assertEq(node("[a, {b: 1}]").equivalent(node("- 'a'\n- b: 0o1")), true)
+  assertEq(node("{a: 1, b: 2}").equivalent(node("{b: 2, a: 1}")), true)
+  assertEq(node("1").equivalent(node("'1'")), false)
+  assertEq(node("[]").equivalent(node("{}")), false)
+  assertEq(node("[a, b]").equivalent(node("[b, a]")), false)
+
+@test("nesting deeper than any recursion could go is read")
+deepNesting()
+  val depth = 20000
+  val n = node("[".repeat(depth) + "]".repeat(depth))
+  var cur = n
+  var d = 1
+  while cur.size == 1
+    cur = cur(0)
+    d += 1
+  assertEq(d, depth)

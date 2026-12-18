@@ -1,0 +1,160 @@
+module dev.avinlang.yaml
+
+// What a node is: a scalar with its content and style, a sequence with its items, or a mapping with
+// its entries in the order they were written.
+data NodeKind
+  Scalar(value: string, style: ScalarStyle)
+  Sequence(items: Vector[Node], style: CollectionStyle)
+  Mapping(entries: Vector[(Node, Node)], style: CollectionStyle)
+
+// A node of a YAML document: what it is, its tag resolved in full (`tag:yaml.org,2002:int`, or a
+// local tag such as `!point` as written), its anchor's name where it has one, and the marks where it
+// begins and ends in the text.
+//
+// A scalar keeps its content as text; `asLong`, `asReal`, `asBool` and `isNull` read it by its tag.
+// A mapping's keys are unique. A node an alias names is the same node wherever the alias is
+// written, so a tree with many aliases is no larger than its text.
+data Node(kind: NodeKind, tag: string, anchor: Option[string], start: Mark, end: Mark)
+
+impl Node
+  isScalar -> bool = kind is Scalar(_, _)
+
+  isSequence -> bool = kind is Sequence(_, _)
+
+  isMapping -> bool = kind is Mapping(_, _)
+
+  // Whether the node is a `!!null`.
+  isNull -> bool = tag == nullTag
+
+  // A scalar's content as written, whatever its tag; None for a collection.
+  text -> Option[string] = kind match
+    Scalar(v, _) -> Some(v)
+    _ -> None
+
+  // A `!!str` scalar's content; None for any other node.
+  asString -> Option[string] = if tag == strTag then text else None
+
+  // A `!!bool` scalar's value.
+  asBool -> Option[bool]
+    if tag != boolTag then return None
+    val v = text?
+    if coreBool(v) then Some(v.toLower == "true") else None
+
+  // An `!!int` scalar's value, in any of its forms: `42`, `-7`, `+3`, `0o17`, `0xff`.
+  asBigInt -> Option[BigInt] = if tag == intTag then intValue(text?) else None
+
+  // An `!!int` scalar's value where it fits a `long`.
+  asLong -> Option[long] = asBigInt?.toLongOption
+
+  // An `!!int` scalar's value where it fits an `int`.
+  asInt -> Option[int] = asBigInt?.toIntOption
+
+  // A `!!float` scalar's value (`.inf`, `-.inf` and `.nan` are the infinities and NaN, and a number
+  // too large to be finite is an infinity), or an `!!int` scalar's value as the nearest `real`.
+  asReal -> Option[real]
+    if tag == floatTag then return floatValue(text?)
+    if tag == intTag then return intValue(text?).map(n -> realOf(n))
+    None
+
+  // A sequence's items.
+  asVector -> Option[Vector[Node]] = kind match
+    Sequence(items, _) -> Some(items)
+    _ -> None
+
+  // A mapping's entries, in their order.
+  asEntries -> Option[Vector[(Node, Node)]] = kind match
+    Mapping(entries, _) -> Some(entries)
+    _ -> None
+
+  // The value of a mapping's entry whose key is the `!!str` scalar `key`; None where there is none
+  // or this is not a mapping. `1: a` has no entry for `"1"`, since its key is an `!!int`; reach it
+  // with `get(node)`.
+  get(key: string) -> Option[Node]
+    for (k, v) in asEntries?
+      if k.asString is Some(s)
+        if s == key then return Some(v)
+    None
+
+  // The value of a mapping's entry whose key equals `key` as YAML compares nodes (`equivalent`).
+  get(key: Node) -> Option[Node]
+    val entries = asEntries?
+    val wanted = canonical(key)
+    for (k, v) in entries
+      if canonical(k) == wanted then return Some(v)
+    None
+
+  // A sequence's item at `index`; None where it is outside the sequence or this is not one.
+  get(index: int) -> Option[Node]
+    val items = asVector?
+    if 0 <= index < items.length then Some(items(index)) else None
+
+  // As `get(key)`, and a trap naming the key where there is no such entry.
+  apply(key: string) -> Node
+    if get(key) is Some(value) then return value
+    fail(s"no entry \"$key\" in this YAML node")
+
+  // As `get(index)`, and a trap naming the index where there is no such item.
+  apply(index: int) -> Node
+    if get(index) is Some(value) then return value
+    fail(s"no item $index in this YAML node")
+
+  // Whether a mapping has an entry with the `!!str` key `key`.
+  has(key: string) -> bool = get(key).isDefined
+
+  // A mapping's keys, in their order; empty for any other node.
+  keys -> Vector[Node] = kind match
+    Mapping(entries, _) -> entries.map(e -> e.0)
+    _ -> Vector.empty[Node]()
+
+  // The number of a sequence's items or a mapping's entries; 0 for a scalar.
+  size -> int = kind match
+    Sequence(items, _) -> items.length
+    Mapping(entries, _) -> entries.length
+    _ -> 0
+
+  // Whether the two nodes are equal as YAML compares them: the same tag, and for scalars the same
+  // value of that tag (`0x1f` and `31` are the same `!!int`, `~` and `null` the same `!!null`), for
+  // sequences equal items in order, and for mappings equal entries in any order. Style, anchors and
+  // marks do not count.
+  equivalent(other: Node) -> bool = canonical(self) == canonical(other)
+
+// A text that two nodes share exactly when they are `equivalent`: the tag, and the scalar's value in
+// the canonical form of its tag, or the collection's parts, each prefixed by its length so no two
+// different nodes run together into the same text. A mapping's entries are sorted, as their order
+// does not count.
+private canonical(node: Node) -> string
+  val t = node.tag
+  node.kind match
+    Scalar(v, _) -> s"S${t.byteLength}:$t${canonicalValue(v, t)}"
+    Sequence(items, _) ->
+      val out = StringWriter()
+      out.write(s"Q${t.byteLength}:$t${items.length}:")
+      for item in items
+        val c = canonical(item)
+        out.write(s"${c.byteLength}:$c")
+      out.text
+    Mapping(entries, _) ->
+      val parts = entries.map(e ->
+        val k = canonical(e.0)
+        val v = canonical(e.1)
+        s"${k.byteLength}:$k${v.byteLength}:$v"
+      )
+      val out = StringWriter()
+      out.write(s"M${t.byteLength}:$t${entries.length}:")
+      for p in parts.sorted
+        out.write(s"${p.byteLength}:$p")
+      out.text
+
+// A scalar's value in the canonical form of the tag `tag`, or as written where the tag is not one
+// the core schema knows or the text is not one of its forms.
+private canonicalValue(value: string, tag: string) -> string
+  if tag == nullTag then return "null"
+  if tag == boolTag && coreBool(value) then return value.toLower
+  if tag == intTag
+    if intValue(value) is Some(n) then return n.toString()
+  if tag == floatTag
+    if floatValue(value) is Some(x)
+      if x.isNaN then return ".nan"
+      if x == 0.0 then return "0"
+      return x.toString()
+  value
