@@ -211,7 +211,7 @@ private realText(x: real) -> string
   if x.isNaN then return ".nan"
   if x.isInfinite then return if x > 0.0 then ".inf" else "-.inf"
   val t = s"$x"
-  if t.contains(".") || t.contains("e") || t.contains("E") then t else t + ".0"
+  if t.contains(".") or t.contains("e") or t.contains("E") then t else t + ".0"
 
 // A decimal is a `!!float` of its digits, read from a `!!float` other than `.inf` and `.nan`, or
 // from an `!!int`, exactly.
@@ -238,7 +238,7 @@ impl YamlDecoder for string
   static decode(node: Node) -> Result[string, YamlError] = node.asString match
     Some(s) -> Ok(s)
     None ->
-      val hint = if node.isScalar && !node.isNull then " (quote it to read it as a string)" else ""
+      val hint = if node.isScalar and not node.isNull then " (quote it to read it as a string)" else ""
       Err(YamlError(s"expected a string, found ${kindOf(node)}$hint", node.start))
 
 impl YamlEncoder for Node
@@ -327,7 +327,7 @@ private decodeSet[A: YamlDecoder, S](node: Node, items: Builder[A, S]) -> Result
     Mapping(entries, _) ->
       if node.tag != setTag then return Err(expected("a sequence", node))
       for (k, v) in entries
-        if !v.isNull then return Err(expected("null", v).inField(keyText(k)))
+        if not v.isNull then return Err(expected("null", v).inField(keyText(k)))
       entries.map(e -> e.0)
     _ -> return Err(expected("a sequence", node))
   val seen = Buffer[Node]()
@@ -414,7 +414,7 @@ impl ShapeVisitor for FieldWriter
 
 impl FieldWriter
   field[F: YamlEncoder](f: FieldShape, value: F) -> FieldWriter
-    if !f.has(YamlOmit) && !(value.isYamlNone() && (omitNone || f.has(YamlOmitNone)))
+    if not f.has(YamlOmit) and not (value.isYamlNone() and (omitNone or f.has(YamlOmitNone)))
       entries.addOne((stringNode(keyOf(f)), value.encode(omitNone)))
     self
 
@@ -434,7 +434,7 @@ derive YamlDecoder for T
 private keyTable(v: VariantShape) -> HashMap[string, int]
   var table = HashMap.empty[string, int]()
   for f in v.fields
-    if !f.has(YamlOmit) && !table.contains(keyOf(f)) then table = table.updated(keyOf(f), f.index)
+    if not f.has(YamlOmit) and not table.contains(keyOf(f)) then table = table.updated(keyOf(f), f.index)
   table
 
 private class FieldReader(node: Node, tables: Vector[HashMap[string, int]])
@@ -468,7 +468,7 @@ impl ShapeBuilder[YamlError] for FieldReader
       val name = key.asString match
         Some(name) -> name
         None -> continue
-      if tag != "" && name == tag then continue
+      if tag != "" and name == tag then continue
       if table.get(name) is Some(i)
         current = value
         return Ok(Some(i))

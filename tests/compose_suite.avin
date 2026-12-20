@@ -29,12 +29,12 @@ class JsonReader(text: string)
     out.toVector
 
   private space()
-    while i < cs.length && (cs(i) == ' ' || cs(i) == '\n' || cs(i) == '\r' || cs(i) == '\t')
+    while i < cs.length and (cs(i) == ' ' or cs(i) == '\n' or cs(i) == '\r' or cs(i) == '\t')
       i += 1
 
   private word(w: string) -> bool
     val n = w.charCount
-    if i + n <= cs.length && cs.slice(i, i + n).mkString("") == w
+    if i + n <= cs.length and cs.slice(i, i + n).mkString("") == w
       i += n
       return true
     false
@@ -85,13 +85,13 @@ class JsonReader(text: string)
     else
       val from = i
       while (i < cs.length
-          && (
+          and (
             '0' <= cs(i) <= '9'
-              || cs(i) == '-'
-              || cs(i) == '+'
-              || cs(i) == '.'
-              || cs(i) == 'e'
-              || cs(i) == 'E'
+              or cs(i) == '-'
+              or cs(i) == '+'
+              or cs(i) == '.'
+              or cs(i) == 'e'
+              or cs(i) == 'E'
           ))
         i += 1
       JNumber(cs.slice(from, i).mkString("").toReal())
@@ -140,7 +140,7 @@ class JsonReader(text: string)
 toJson(n: Node) -> JsonValue
   if n.isNull then return JNull
   if n.asBool is Some(b) then return JBool(b)
-  if n.tag == yaml.intTag || n.tag == yaml.floatTag then return JNumber(n.asReal.get)
+  if n.tag == yaml.intTag or n.tag == yaml.floatTag then return JNumber(n.asReal.get)
   n.kind match
     NodeKind.Scalar(v, _) -> JString(v)
     NodeKind.Sequence(items, _) -> JArray(items.map(toJson))
@@ -174,7 +174,7 @@ suiteTrees()
   for id in caseIds()
     val dir = s"tests/suite/$id"
     // Three cases that must fail carry an `in.json` too; there is no tree to compare.
-    if fs.exists(s"$dir/in.json") && !fs.exists(s"$dir/error")
+    if fs.exists(s"$dir/in.json") and not fs.exists(s"$dir/error")
       compared += 1
       if compareCase(id) is Some(why) then failures.addOne(s"$id: $why")
   for f in failures
@@ -198,10 +198,10 @@ suiteComposes()
     if duplicateKeyCases.contains(id)
       yaml.loadAll(input) match
         Ok(_) -> failures.addOne(s"$id: composed, but repeats a key")
-        Err(e) -> if !e.message.startsWith(
+        Err(e) -> if not e.message.startsWith(
           "this mapping key is a duplicate"
         ) then failures.addOne(s"$id: $e")
-    elif !fs.exists(s"$dir/error")
+    elif not fs.exists(s"$dir/error")
       if yaml.loadAll(input) is Err(e) then failures.addOne(s"$id: $e")
     val chars = input.chars
     var k = 0

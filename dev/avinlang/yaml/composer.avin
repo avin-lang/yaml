@@ -200,12 +200,12 @@ class Composer(text: string, options: LoadOptions = LoadOptions())
   // as an item, a key, or the value of the key before it. A key equal to one before it is an error.
   private add(f: Frame, n: Node, count: long, mark: Mark) -> Result[unit, YamlError]
     f.count = capped(f.count + count)
-    if !f.mapping
+    if not f.mapping
       f.items.addOne(n)
       return Ok(())
     f.key match
       None ->
-        if !f.keys.add(canonical(n)) then return Err(
+        if not f.keys.add(canonical(n)) then return Err(
           YamlError("this mapping key is a duplicate of one before it", mark)
         )
         f.key = Some(n)

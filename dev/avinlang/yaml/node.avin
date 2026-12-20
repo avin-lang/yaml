@@ -149,7 +149,7 @@ private canonical(node: Node) -> string
 // the core schema knows or the text is not one of its forms.
 private canonicalValue(value: string, tag: string) -> string
   if tag == nullTag then return "null"
-  if tag == boolTag && coreBool(value) then return value.toLower
+  if tag == boolTag and coreBool(value) then return value.toLower
   if tag == intTag
     if intValue(value) is Some(n) then return n.toString()
   if tag == floatTag

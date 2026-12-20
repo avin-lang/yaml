@@ -120,7 +120,7 @@ class Parser(text: string)
         Ok(Event(StreamEnd, t.start, t.end))
       VersionDirectiveToken(_) | TagDirectiveToken(_, _) | DocumentStartToken -> explicitDocument()
       _ ->
-        if !implicit && !endedExplicitly then return Err(
+        if not implicit and not endedExplicitly then return Err(
           YamlError("expected '---' before another document", t.start)
         )
         directivesDefault()
@@ -131,7 +131,7 @@ class Parser(text: string)
   private explicitDocument() -> Result[Event, YamlError]
     var t = peek()?
     val start = t.start
-    if !endedExplicitly && !(t.kind is DocumentStartToken)
+    if not endedExplicitly and not (t.kind is DocumentStartToken)
       return Err(YamlError("a directive must follow a document that ends with '...'", t.start))
     version = None
     tagDirectives = Buffer[TagDirective]()
@@ -142,7 +142,7 @@ class Parser(text: string)
           if version.isDefined then return Err(
             YamlError("a document may have only one %YAML directive", t.start)
           )
-          if !v.startsWith("1.") then return Err(
+          if not v.startsWith("1.") then return Err(
             YamlError(s"YAML version $v is not supported", t.start)
           )
           version = Some(v)
@@ -155,7 +155,7 @@ class Parser(text: string)
           skip()?
         _ -> break
     val declared = tagDirectives.toVector
-    if !(t.kind is DocumentStartToken) then return Err(
+    if not (t.kind is DocumentStartToken) then return Err(
       YamlError("expected '---' after the directives", t.start)
     )
     skip()?
@@ -256,7 +256,7 @@ class Parser(text: string)
         Ok(Event(MappingStart(anchor, tag, Block), start, t.end))
       AliasToken(_) -> Err(YamlError("an alias may not have an anchor or a tag", t.start))
       _ ->
-        if anchor.isDefined || tag.isDefined
+        if anchor.isDefined or tag.isDefined
           pop()
           Ok(Event(Scalar(anchor, tag, "", Plain), start, t.start))
         else
@@ -342,8 +342,8 @@ class Parser(text: string)
   private flowSequenceEntry(first: bool) -> Result[Event, YamlError]
     if first then skip()?
     var t = peek()?
-    if !(t.kind is FlowSequenceEndToken)
-      if !first
+    if not (t.kind is FlowSequenceEndToken)
+      if not first
         if t.kind is FlowEntryToken
           skip()?
           t = peek()?
@@ -398,8 +398,8 @@ class Parser(text: string)
   private flowMappingKey(first: bool) -> Result[Event, YamlError]
     if first then skip()?
     var t = peek()?
-    if !(t.kind is FlowMappingEndToken)
-      if !first
+    if not (t.kind is FlowMappingEndToken)
+      if not first
         if t.kind is FlowEntryToken
           skip()?
           t = peek()?

@@ -62,7 +62,7 @@ emitEvents(
   val emitter = Emitter(options)
   for e in events
     emitter.emit(e)?
-  if !emitter.finished then return Err(emitter.fault("the event stream does not end"))
+  if not emitter.finished then return Err(emitter.fault("the event stream does not end"))
   Ok(emitter.text)
 
 // The tag the plain scalar `value` takes under `schema`; None where it is an error there.
@@ -97,7 +97,7 @@ private class TreeWriter(emitter: Emitter, schema: Schema)
         Mapping(entries, _) ->
           if i < 2 * entries.length
             val e = entries(i / 2)
-            Some(if i % 2 == 0 then e.0 else e.1)
+            Some(if i rem 2 == 0 then e.0 else e.1)
           else
             None
         _ -> None
@@ -124,7 +124,7 @@ private class TreeWriter(emitter: Emitter, schema: Schema)
       Scalar(value, style) ->
         val t = n.tag
         // Text of several lines reads best as a literal block, where one can be written.
-        val wanted = if style is Plain && value.contains("\n") then ScalarStyle.Literal else style
+        val wanted = if style is Plain and value.contains("\n") then ScalarStyle.Literal else style
         emitter.scalar(
           n.anchor,
           Some(t),
@@ -191,12 +191,12 @@ private isIndicator(c: char) -> bool = "-?:,[]{}#&*!|>'\"%@`".indexOf(c) >= 0
 // A character a double-quoted scalar writes as an escape.
 private needsEscape(c: char) -> bool
   val i = int(c)
-  !isPrintable(
+  not isPrintable(
     c
-  ) || c == '\t' || c == '\n' || c == '\r' || c == '"' || c == '\\' || i == 0x85 || i == 0x2028 || i == 0x2029 || i == 0xfeff
+  ) or c == '\t' or c == '\n' or c == '\r' or c == '"' or c == '\\' or i == 0x85 or i == 0x2028 or i == 0x2029 or i == 0xfeff
 
 // Whether only a double-quoted scalar can hold `c`.
-private isSpecial(c: char) -> bool = !isPrintable(c) || c == '\r' || int(c) == 0xfeff
+private isSpecial(c: char) -> bool = not isPrintable(c) or c == '\r' or int(c) == 0xfeff
 
 // `beforeColon` is whether the scalar is an implicit key, which the `:` after it follows at once: a
 // `:` that ends it is then followed by a character a plain scalar may hold, as in `a:: b`.
@@ -212,25 +212,25 @@ private analyze(cs: Array[char], beforeColon: bool) -> Analysis
   var k = 0
   while k < n
     if cs(k) == '\n'
-      if k > 0 && isBlank(cs(k - 1)) then spaceBreak = true
-      if k + 1 < n && isBlank(cs(k + 1)) then spaceBreak = true
+      if k > 0 and isBlank(cs(k - 1)) then spaceBreak = true
+      if k + 1 < n and isBlank(cs(k + 1)) then spaceBreak = true
     k += 1
-  var blockPlain = n > 0 && !special && !spaceBreak
+  var blockPlain = n > 0 and not special and not spaceBreak
   var flowPlain = blockPlain
   if blockPlain
-    if isBlankOrBreak(cs(0)) || isBlankOrBreak(cs(n - 1))
+    if isBlankOrBreak(cs(0)) or isBlankOrBreak(cs(n - 1))
       blockPlain = false
       flowPlain = false
     // `---` and `...` followed by a blank or the end mark a document.
-    if n >= 3 && (cs(0) == '-' || cs(0) == '.') && cs(1) == cs(0) && cs(2) == cs(0)
-      if n == 3 || isBlankOrBreak(cs(3))
+    if n >= 3 and (cs(0) == '-' or cs(0) == '.') and cs(1) == cs(0) and cs(2) == cs(0)
+      if n == 3 or isBlankOrBreak(cs(3))
         blockPlain = false
         flowPlain = false
     val c0 = cs(0)
-    if c0 == '-' || c0 == '?' || c0 == ':'
+    if c0 == '-' or c0 == '?' or c0 == ':'
       // These begin a plain scalar only before a character that may follow them in one.
       if n == 1
-        if !(c0 == ':' && beforeColon)
+        if not (c0 == ':' and beforeColon)
           blockPlain = false
           flowPlain = false
       elif isBlankOrBreak(cs(1))
@@ -246,44 +246,44 @@ private analyze(cs: Array[char], beforeColon: bool) -> Analysis
       val c = cs(i)
       if isFlowIndicator(c) then flowPlain = false
       if c == ':'
-        if i + 1 == n && beforeColon
+        if i + 1 == n and beforeColon
           ()
-        elif i + 1 == n || isBlankOrBreak(cs(i + 1))
+        elif i + 1 == n or isBlankOrBreak(cs(i + 1))
           blockPlain = false
           flowPlain = false
         elif isFlowIndicator(cs(i + 1))
           flowPlain = false
-      if c == '#' && isBlankOrBreak(cs(i - 1))
+      if c == '#' and isBlankOrBreak(cs(i - 1))
         blockPlain = false
         flowPlain = false
-      if c == '\n' && i + 1 < n && cs(i + 1) != '\n' && !startsLineSafely(cs, i + 1)
+      if c == '\n' and i + 1 < n and cs(i + 1) != '\n' and not startsLineSafely(cs, i + 1)
         blockPlain = false
         flowPlain = false
       i += 1
-  Analysis(n == 0, multiline, special, blockPlain, flowPlain, !special && !spaceBreak, !special)
+  Analysis(n == 0, multiline, special, blockPlain, flowPlain, not special and not spaceBreak, not special)
 
 // Whether a continuation line of a plain scalar may begin at `i` without reading as a comment or an
 // indicator.
 private startsLineSafely(cs: Array[char], i: int) -> bool
   val c = cs(i)
   if c == '#' then return false
-  if c == '-' || c == '?' || c == ':'
-    if i + 1 == cs.length || isBlankOrBreak(cs(i + 1)) then return false
+  if c == '-' or c == '?' or c == ':'
+    if i + 1 == cs.length or isBlankOrBreak(cs(i + 1)) then return false
   true
 
 // Whether a plain or single-quoted scalar may be folded at the space at `i`: between two characters
 // that are not blanks, and not before one that would begin the next line as an indicator.
 private foldsAt(cs: Array[char], i: int) -> bool
-  i > 0 && i + 1 < cs.length && !isBlankOrBreak(
+  i > 0 and i + 1 < cs.length and not isBlankOrBreak(
     cs(i - 1)
-  ) && !isBlankOrBreak(cs(i + 1)) && startsLineSafely(cs, i + 1)
+  ) and not isBlankOrBreak(cs(i + 1)) and startsLineSafely(cs, i + 1)
 
 // A tag's or a tag prefix's characters with every one a URI may not hold, and every one `keep`
 // refuses, written as `%` escapes of its UTF-8 bytes.
 private escapeUri(text: string, keep: (char) -> bool) -> string
   val out = StringWriter()
   for c in text.chars
-    if isUriChar(c) && keep(c)
+    if isUriChar(c) and keep(c)
       out.writeChar(c)
     else
       for b in c.toString().utf8
@@ -306,7 +306,7 @@ private hexText(value: int, digits: int) -> string
 private validAnchor(name: string) -> bool
   if name.isEmpty then return false
   for c in name.chars
-    if !isPrintable(c) || isBlankOrBreak(c) || isFlowIndicator(c) || int(c) == 0xfeff
+    if not isPrintable(c) or isBlankOrBreak(c) or isFlowIndicator(c) or int(c) == 0xfeff
       return false
   true
 
@@ -317,17 +317,17 @@ private validVersion(version: string) -> bool
   for p in parts
     if p.isEmpty then return false
     for c in p.chars
-      if !('0' <= c <= '9') then return false
+      if not ('0' <= c <= '9') then return false
   true
 
 // Whether `handle` is `!`, `!!` or `!` and word characters and `!`.
 private validHandle(handle: string) -> bool
-  if handle == "!" || handle == "!!" then return true
+  if handle == "!" or handle == "!!" then return true
   val cs = handle.chars.toArray()
-  if cs.length < 3 || cs(0) != '!' || cs(cs.length - 1) != '!' then return false
+  if cs.length < 3 or cs(0) != '!' or cs(cs.length - 1) != '!' then return false
   var i = 1
   while i < cs.length - 1
-    if !isWordChar(cs(i)) then return false
+    if not isWordChar(cs(i)) then return false
     i += 1
   true
 
@@ -395,10 +395,10 @@ class Emitter(options: DumpOptions = DumpOptions())
     failed match
       Some(e) -> return Err(e)
       None -> ()
-    if options.indent < 1 || options.indent > 9
+    if options.indent < 1 or options.indent > 9
       return fail(fault(s"the indentation must be 1 to 9, not ${options.indent}"))
     queue.addOne(q)
-    while !needMore()
+    while not needMore()
       val head = queue.remove(0)
       step(head) match
         Err(e) -> return fail(e)
@@ -418,7 +418,7 @@ class Emitter(options: DumpOptions = DumpOptions())
       SequenceStart(_, _, _) -> 2
       MappingStart(_, _, _) -> 3
       _ -> 0
-    if extra == 0 || queue.length > extra then return false
+    if extra == 0 or queue.length > extra then return false
     for q in queue
       if q.kind is StreamEnd then return false
     true
@@ -452,7 +452,7 @@ class Emitter(options: DumpOptions = DumpOptions())
     indent = indents.remove(indents.length - 1)
 
   private streamStart(q: Queued) -> Result[unit, YamlError]
-    if !(q.kind is StreamStart) then return Err(fault("expected the start of the stream"))
+    if not (q.kind is StreamStart) then return Err(fault("expected the start of the stream"))
     state = EmitState.ExpectFirstDocumentStart
     Ok(())
 
@@ -463,9 +463,9 @@ class Emitter(options: DumpOptions = DumpOptions())
         Ok(())
       DocumentStart(explicit, version, directives) ->
         if version is Some(v)
-          if !validVersion(v) then return Err(fault(s"`$v` is not a YAML version"))
+          if not validVersion(v) then return Err(fault(s"`$v` is not a YAML version"))
         for d in directives
-          if !validHandle(d.handle) then return Err(fault(s"`${d.handle}` is not a tag handle"))
+          if not validHandle(d.handle) then return Err(fault(s"`${d.handle}` is not a tag handle"))
           if d.prefix.isEmpty then return Err(fault(s"the tag handle ${d.handle} has no prefix"))
         var i = 0
         while i < directives.length
@@ -476,16 +476,16 @@ class Emitter(options: DumpOptions = DumpOptions())
             )
             j += 1
           i += 1
-        val hasDirectives = version.isDefined || directives.nonEmpty
+        val hasDirectives = version.isDefined or directives.nonEmpty
         // Directives may follow only a document that ended with `...`.
-        if hasDirectives && !first && !lastEndedExplicit
+        if hasDirectives and not first and not lastEndedExplicit
           writeIndicator("...", true, false, false)
           writeIndent()
-        val implicit = !explicit
-          && !options.explicitStart
-          && !hasDirectives
-          && (first || lastEndedExplicit)
-          && !emptyRoot()
+        val implicit = not explicit
+          and not options.explicitStart
+          and not hasDirectives
+          and (first or lastEndedExplicit)
+          and not emptyRoot()
         if version is Some(v)
           writeIndicator("%YAML", true, false, false)
           writeIndicator(v, true, false, false)
@@ -495,7 +495,7 @@ class Emitter(options: DumpOptions = DumpOptions())
           writeIndicator(d.handle, true, false, false)
           writeIndicator(escapeUri(d.prefix, c -> true), true, false, false)
           writeIndent()
-        if !implicit
+        if not implicit
           writeIndent()
           writeIndicator("---", true, false, false)
         tags = directives
@@ -510,14 +510,14 @@ class Emitter(options: DumpOptions = DumpOptions())
     val q = queue(0)
     q.kind match
       Scalar(anchor, tag, value, style) ->
-        value.isEmpty && style is Plain && anchor.isEmpty && (tag.isEmpty || q.plainImplicit)
+        value.isEmpty and style is Plain and anchor.isEmpty and (tag.isEmpty or q.plainImplicit)
       _ -> false
 
   private documentEnd(q: Queued) -> Result[unit, YamlError]
     q.kind match
       DocumentEnd(explicit) ->
         writeIndent()
-        if explicit || options.explicitEnd
+        if explicit or options.explicitEnd
           writeIndicator("...", true, false, false)
           writeIndent()
           lastEndedExplicit = true
@@ -538,7 +538,7 @@ class Emitter(options: DumpOptions = DumpOptions())
       writeIndicator("]", false, false, false)
       popState()
       return Ok(())
-    if !first then writeIndicator(",", false, false, false)
+    if not first then writeIndicator(",", false, false, false)
     if pastWidth() then writeIndent()
     states.addOne(EmitState.ExpectFlowSequenceItem)
     node(q, false, false)
@@ -554,7 +554,7 @@ class Emitter(options: DumpOptions = DumpOptions())
       writeIndicator("}", false, false, false)
       popState()
       return Ok(())
-    if !first then writeIndicator(",", false, false, false)
+    if not first then writeIndicator(",", false, false, false)
     if pastWidth() then writeIndent()
     if simpleKey(q)
       states.addOne(EmitState.ExpectFlowMappingSimpleValue)
@@ -613,18 +613,18 @@ class Emitter(options: DumpOptions = DumpOptions())
   private simpleKey(q: Queued) -> bool = q.kind match
     Alias(_) -> true
     Scalar(anchor, tag, value, style) ->
-      if style is Literal || style is Folded then return false
-      if !(style is DoubleQuoted) && value.contains("\n") then return false
+      if style is Literal or style is Folded then return false
+      if not (style is DoubleQuoted) and value.contains("\n") then return false
       var length = 0
       for c in value.chars
         length += if needsEscape(c) then 10 else 1
       length += anchor.map(a -> a.charCount).getOrElse(0)
       // A tag the scalar may leave out does not count; one it may need counts at its full length.
-      if !q.plainImplicit && !q.quotedImplicit
+      if not q.plainImplicit and not q.quotedImplicit
         length += tag.map(t -> t.charCount).getOrElse(0)
       length <= 128
-    SequenceStart(_, _, _) -> queue.nonEmpty && queue(0).kind is SequenceEnd
-    MappingStart(_, _, _) -> queue.nonEmpty && queue(0).kind is MappingEnd
+    SequenceStart(_, _, _) -> queue.nonEmpty and queue(0).kind is SequenceEnd
+    MappingStart(_, _, _) -> queue.nonEmpty and queue(0).kind is MappingEnd
     _ -> false
 
   private node(q: Queued, mapping: bool, simple: bool) -> Result[unit, YamlError]
@@ -632,7 +632,7 @@ class Emitter(options: DumpOptions = DumpOptions())
     simpleKeyContext = simple
     q.kind match
       Alias(name) ->
-        if !validAnchor(name) then return Err(fault(s"`$name` is not an anchor name"))
+        if not validAnchor(name) then return Err(fault(s"`$name` is not an anchor name"))
         writeIndicator("*" + name, true, false, false)
         // An anchor's name takes a `:` after it, so a space keeps it out.
         if simpleKeyContext then put(' ')
@@ -642,21 +642,21 @@ class Emitter(options: DumpOptions = DumpOptions())
       SequenceStart(anchor, tag, style) ->
         properties(anchor, tag)?
         val flow = flowLevel > 0
-          || options.collections.getOrElse(
+          or options.collections.getOrElse(
             style
           ) is Flow
-          || simpleKeyContext
-          || queue.nonEmpty && queue(0).kind is SequenceEnd
+          or simpleKeyContext
+          or queue.nonEmpty and queue(0).kind is SequenceEnd
         state = if flow then EmitState.ExpectFlowSequenceFirstItem else EmitState.ExpectBlockSequenceFirstItem
         Ok(())
       MappingStart(anchor, tag, style) ->
         properties(anchor, tag)?
         val flow = flowLevel > 0
-          || options.collections.getOrElse(
+          or options.collections.getOrElse(
             style
           ) is Flow
-          || simpleKeyContext
-          || queue.nonEmpty && queue(0).kind is MappingEnd
+          or simpleKeyContext
+          or queue.nonEmpty and queue(0).kind is MappingEnd
         state = if flow then EmitState.ExpectFlowMappingFirstKey else EmitState.ExpectBlockMappingFirstKey
         Ok(())
       _ -> Err(fault("expected a node"))
@@ -664,7 +664,7 @@ class Emitter(options: DumpOptions = DumpOptions())
   // Writes a node's anchor and tag.
   private properties(anchor: Option[string], tag: Option[string]) -> Result[unit, YamlError]
     if anchor is Some(name)
-      if !validAnchor(name) then return Err(fault(s"`$name` is not an anchor name"))
+      if not validAnchor(name) then return Err(fault(s"`$name` is not an anchor name"))
       writeIndicator("&" + name, true, false, false)
     if tag is Some(t)
       writeIndicator(tagText(t)?, true, false, false)
@@ -677,19 +677,19 @@ class Emitter(options: DumpOptions = DumpOptions())
     if tag == "!" then return Ok("!")
     val handles = Buffer[TagDirective]()
     handles.addAll(tags)
-    if !tags.exists(d -> d.handle == "!!")
+    if not tags.exists(d -> d.handle == "!!")
       handles.addOne(TagDirective("!!", "tag:yaml.org,2002:"))
-    if !tags.exists(d -> d.handle == "!") then handles.addOne(TagDirective("!", "!"))
+    if not tags.exists(d -> d.handle == "!") then handles.addOne(TagDirective("!", "!"))
     var best: Option[TagDirective] = None
     for d in handles
-      if tag.startsWith(d.prefix) && tag.byteLength > d.prefix.byteLength
+      if tag.startsWith(d.prefix) and tag.byteLength > d.prefix.byteLength
         val longer = best match
           Some(b) -> d.prefix.byteLength > b.prefix.byteLength
           None -> true
         if longer then best = Some(d)
     best match
       Some(d) -> Ok(
-        d.handle + escapeUri(tag.stripPrefix(d.prefix), c -> !isFlowIndicator(c) && c != '!')
+        d.handle + escapeUri(tag.stripPrefix(d.prefix), c -> not isFlowIndicator(c) and c != '!')
       )
       None -> Ok("!<" + escapeUri(tag, c -> true) + ">")
 
@@ -706,7 +706,7 @@ class Emitter(options: DumpOptions = DumpOptions())
     val implicit = if style is Plain then q.plainImplicit else q.quotedImplicit
     properties(anchor, if implicit then None else tag)?
     increaseIndent(true)
-    val breaks = !simpleKeyContext
+    val breaks = not simpleKeyContext
     style match
       Plain -> writePlain(cs, breaks)
       SingleQuoted -> writeSingleQuoted(cs, breaks)
@@ -722,9 +722,9 @@ class Emitter(options: DumpOptions = DumpOptions())
   // double-quoted that does.
   private chooseStyle(q: Queued, a: Analysis, requested: ScalarStyle) -> ScalarStyle
     val flow = flowLevel > 0
-    val fallback = if a.multiline && !flow && !simpleKeyContext && a.block
+    val fallback = if a.multiline and not flow and not simpleKeyContext and a.block
       ScalarStyle.Literal
-    elif a.single && !(simpleKeyContext && a.multiline)
+    elif a.single and not (simpleKeyContext and a.multiline)
       ScalarStyle.SingleQuoted
     else
       ScalarStyle.DoubleQuoted
@@ -732,22 +732,22 @@ class Emitter(options: DumpOptions = DumpOptions())
       Plain ->
         // An empty plain scalar is written as nothing, which a flow sequence cannot hold.
         val fits = if a.empty
-          !flow || mappingContext
+          not flow or mappingContext
         else
-          (if flow then a.flowPlain else a.blockPlain) && !(simpleKeyContext && a.multiline)
-        if fits && (q.plainImplicit || !q.quotedImplicit) then ScalarStyle.Plain else fallback
+          (if flow then a.flowPlain else a.blockPlain) and not (simpleKeyContext and a.multiline)
+        if fits and (q.plainImplicit or not q.quotedImplicit) then ScalarStyle.Plain else fallback
       SingleQuoted ->
-        if a.single && !(
-          simpleKeyContext && a.multiline
+        if a.single and not (
+          simpleKeyContext and a.multiline
         ) then ScalarStyle.SingleQuoted else ScalarStyle.DoubleQuoted
       DoubleQuoted -> ScalarStyle.DoubleQuoted
-      Literal | Folded -> if a.block && !flow && !simpleKeyContext then requested else ScalarStyle.DoubleQuoted
+      Literal | Folded -> if a.block and not flow and not simpleKeyContext then requested else ScalarStyle.DoubleQuoted
 
   private increaseIndent(flow: bool)
     indents.addOne(indent)
     indent = if indent < 0 then (if flow then options.indent else 0) else indent + options.indent
 
-  private pastWidth() -> bool = options.width > 0 && column > options.width
+  private pastWidth() -> bool = options.width > 0 and column > options.width
 
   // Whether writing the space at `i` and the word after it would take the line past the width, so
   // the line is folded there instead. In double quotes a character counts as its escape.
@@ -755,8 +755,8 @@ class Emitter(options: DumpOptions = DumpOptions())
     if options.width <= 0 then return false
     var end = column + 1
     var k = i + 1
-    while k < cs.length && cs(k) != ' ' && (double || cs(k) != '\n')
-      end += if double && needsEscape(cs(k)) then escape(cs(k)).charCount else 1
+    while k < cs.length and cs(k) != ' ' and (double or cs(k) != '\n')
+      end += if double and needsEscape(cs(k)) then escape(cs(k)).charCount else 1
       k += 1
     end > options.width
 
@@ -783,36 +783,36 @@ class Emitter(options: DumpOptions = DumpOptions())
       isWhitespace: bool,
       isIndention: bool,
   )
-    if needWhitespace && !whitespace then put(' ')
+    if needWhitespace and not whitespace then put(' ')
     putText(indicator)
     whitespace = isWhitespace
-    indention = indention && isIndention
+    indention = indention and isIndention
 
   // Starts a line at the current indentation, unless the line holds only indentation so far.
   private writeIndent()
     val to = if indent < 0 then 0 else indent
-    if !indention || column > to || (column == to && !whitespace) then putBreak()
+    if not indention or column > to or (column == to and not whitespace) then putBreak()
     while column < to
       put(' ')
     whitespace = true
     indention = true
 
   private writePlain(cs: Array[char], allowBreaks: bool)
-    if !whitespace && (cs.length > 0 || flowLevel > 0 || simpleKeyContext) then put(' ')
+    if not whitespace and (cs.length > 0 or flowLevel > 0 or simpleKeyContext) then put(' ')
     var spaces = false
     var breaks = false
     var i = 0
     while i < cs.length
       val c = cs(i)
       if c == ' '
-        if allowBreaks && !spaces && foldsAt(cs, i) && passesWidth(cs, i, false)
+        if allowBreaks and not spaces and foldsAt(cs, i) and passesWidth(cs, i, false)
           writeIndent()
         else
           put(c)
         spaces = true
       elif c == '\n'
         // One line break folds to a space, so a break of the text is an empty line.
-        if !breaks then putBreak()
+        if not breaks then putBreak()
         putBreak()
         indention = true
         breaks = true
@@ -834,13 +834,13 @@ class Emitter(options: DumpOptions = DumpOptions())
     while i < cs.length
       val c = cs(i)
       if c == ' '
-        if allowBreaks && !spaces && foldsAt(cs, i) && passesWidth(cs, i, false)
+        if allowBreaks and not spaces and foldsAt(cs, i) and passesWidth(cs, i, false)
           writeIndent()
         else
           put(c)
         spaces = true
       elif c == '\n'
-        if !breaks then putBreak()
+        if not breaks then putBreak()
         putBreak()
         indention = true
         breaks = true
@@ -865,7 +865,7 @@ class Emitter(options: DumpOptions = DumpOptions())
         putText(escape(c))
         spaces = false
       elif c == ' '
-        if allowBreaks && !spaces && i > 0 && i + 1 < cs.length && passesWidth(cs, i, true)
+        if allowBreaks and not spaces and i > 0 and i + 1 < cs.length and passesWidth(cs, i, true)
           writeIndent()
           // A continuation line's leading spaces are dropped, so a space starting it is escaped.
           if cs(i + 1) == ' ' then put('\\')
@@ -882,10 +882,10 @@ class Emitter(options: DumpOptions = DumpOptions())
   // with an empty line, and its chomping indicator.
   private blockHints(cs: Array[char])
     val n = cs.length
-    if n > 0 && (cs(0) == ' ' || cs(0) == '\n') then put(char(int('0') + options.indent))
-    if n == 0 || cs(n - 1) != '\n'
+    if n > 0 and (cs(0) == ' ' or cs(0) == '\n') then put(char(int('0') + options.indent))
+    if n == 0 or cs(n - 1) != '\n'
       put('-')
-    elif n == 1 || cs(n - 2) == '\n'
+    elif n == 1 or cs(n - 2) == '\n'
       put('+')
 
   private writeLiteral(cs: Array[char])
@@ -922,11 +922,11 @@ class Emitter(options: DumpOptions = DumpOptions())
       if c == '\n'
         // A single break between two lines that do not begin with a blank folds to a space, so
         // a break of the text there is written as an empty line.
-        if !breaks && !leadingSpaces
+        if not breaks and not leadingSpaces
           var k = i
-          while k < n && cs(k) == '\n'
+          while k < n and cs(k) == '\n'
             k += 1
-          if k < n && !isBlank(cs(k)) then putBreak()
+          if k < n and not isBlank(cs(k)) then putBreak()
         putBreak()
         indention = true
         breaks = true
@@ -934,7 +934,7 @@ class Emitter(options: DumpOptions = DumpOptions())
         if breaks
           writeIndent()
           leadingSpaces = isBlank(c)
-        if !breaks && c == ' ' && !leadingSpaces && foldsAt(cs, i) && passesWidth(cs, i, false)
+        if not breaks and c == ' ' and not leadingSpaces and foldsAt(cs, i) and passesWidth(cs, i, false)
           writeIndent()
         else
           put(c)

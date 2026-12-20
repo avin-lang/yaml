@@ -43,19 +43,19 @@ private scalarTag(
 ) -> Result[string, YamlError] = written match
   Some("!") -> Ok(strTag)
   Some(tag) ->
-    if tag == seqTag || tag == mapTag then return Err(
+    if tag == seqTag or tag == mapTag then return Err(
       YamlError(s"a scalar cannot have the tag ${shortTag(tag)}", mark)
     )
-    if (!(schema is Failsafe)
-        && (tag == nullTag || tag == boolTag || tag == intTag || tag == floatTag))
+    if (not (schema is Failsafe)
+        and (tag == nullTag or tag == boolTag or tag == intTag or tag == floatTag))
       if implicitTag(schema, value) is Some(t)
-        if t == tag || tag == floatTag && t == intTag then return Ok(tag)
+        if t == tag or tag == floatTag and t == intTag then return Ok(tag)
       return Err(
         YamlError(s"`$value` is not a ${shortTag(tag)} in the ${schemaName(schema)} schema", mark)
       )
     Ok(tag)
   None ->
-    if !(style is ScalarStyle.Plain) then return Ok(strTag)
+    if not (style is ScalarStyle.Plain) then return Ok(strTag)
     schema match
       Failsafe -> Ok(strTag)
       Core -> Ok(implicitTag(schema, value).getOrElse(strTag))
@@ -77,11 +77,11 @@ private collectionTag(
     Some(tag) ->
       val other = if mapping then seqTag else mapTag
       if (tag == other
-          || tag == strTag
-          || tag == nullTag
-          || tag == boolTag
-          || tag == intTag
-          || tag == floatTag)
+          or tag == strTag
+          or tag == nullTag
+          or tag == boolTag
+          or tag == intTag
+          or tag == floatTag)
         val kind = if mapping then "mapping" else "sequence"
         return Err(YamlError(s"a $kind cannot have the tag ${shortTag(tag)}", mark))
       Ok(tag)
@@ -97,7 +97,7 @@ private implicitTag(schema: Schema, value: string) -> Option[string] = schema ma
   Failsafe -> None
   Json ->
     if value == "null" then Some(nullTag)
-    elif value == "true" || value == "false" then Some(boolTag)
+    elif value == "true" or value == "false" then Some(boolTag)
     elif jsonInt(value) then Some(intTag)
     elif jsonFloat(value) then Some(floatTag)
     else None
@@ -124,28 +124,28 @@ private isOctal(b: int) -> bool = int('0') <= b <= int('7')
 
 private isHex(
     b: int
-) -> bool = int('0') <= b <= int('9') || int('a') <= b <= int('f') || int('A') <= b <= int('F')
+) -> bool = int('0') <= b <= int('9') or int('a') <= b <= int('f') or int('A') <= b <= int('F')
 
 // The index after the run of bytes from `i` that `p` accepts.
 private runOf(s: string, i: int, p: (int) -> bool) -> int
   var j = i
-  while j < s.byteLength && p(byteCode(s, j))
+  while j < s.byteLength and p(byteCode(s, j))
     j += 1
   j
 
 // The index after a `+` or `-` at `i`, or `i` where there is none.
 private afterSign(s: string, i: int) -> int
-  if i < s.byteLength && (
-    byteCode(s, i) == int('+') || byteCode(s, i) == int('-')
+  if i < s.byteLength and (
+    byteCode(s, i) == int('+') or byteCode(s, i) == int('-')
   ) then i + 1 else i
 
 // `[-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+`
 private coreInt(value: string) -> bool
   val n = value.byteLength
-  if n > 2 && value.startsWith("0o") then return runOf(value, 2, isOctal) == n
-  if n > 2 && value.startsWith("0x") then return runOf(value, 2, isHex) == n
+  if n > 2 and value.startsWith("0o") then return runOf(value, 2, isOctal) == n
+  if n > 2 and value.startsWith("0x") then return runOf(value, 2, isHex) == n
   val i = afterSign(value, 0)
-  i < n && runOf(value, i, isDigit) == n
+  i < n and runOf(value, i, isDigit) == n
 
 // `[-+]? ( \. [0-9]+ | [0-9]+ ( \. [0-9]* )? ) ( [eE] [-+]? [0-9]+ )?`, `[-+]? \. (inf|Inf|INF)` and
 // `\. (nan|NaN|NAN)`.
@@ -158,7 +158,7 @@ private coreFloat(value: string) -> bool
   value.sliceFrom(i) match
     ".inf" | ".Inf" | ".INF" -> return true
     _ -> ()
-  if i < n && byteCode(value, i) == int('.')
+  if i < n and byteCode(value, i) == int('.')
     val j = runOf(value, i + 1, isDigit)
     if j == i + 1 then return false
     i = j
@@ -166,35 +166,35 @@ private coreFloat(value: string) -> bool
     val j = runOf(value, i, isDigit)
     if j == i then return false
     i = j
-    if i < n && byteCode(value, i) == int('.') then i = runOf(value, i + 1, isDigit)
+    if i < n and byteCode(value, i) == int('.') then i = runOf(value, i + 1, isDigit)
   exponentEnds(value, i)
 
 // Whether the text from `i` is nothing, or an exponent `[eE][-+]?[0-9]+` that ends it.
 private exponentEnds(value: string, from: int) -> bool
   val n = value.byteLength
   if from == n then return true
-  if !(byteCode(value, from) == int('e') || byteCode(value, from) == int('E')) then return false
+  if not (byteCode(value, from) == int('e') or byteCode(value, from) == int('E')) then return false
   val i = afterSign(value, from + 1)
   val j = runOf(value, i, isDigit)
-  j > i && j == n
+  j > i and j == n
 
 // The index after JSON's integer part `-?(0|[1-9][0-9]*)` at the start of `value`, or -1.
 private jsonIntegerPart(value: string) -> int
   val n = value.byteLength
-  val i = if n > 0 && byteCode(value, 0) == int('-') then 1 else 0
-  if i >= n || !isDigit(byteCode(value, i)) then return -1
+  val i = if n > 0 and byteCode(value, 0) == int('-') then 1 else 0
+  if i >= n or not isDigit(byteCode(value, i)) then return -1
   if byteCode(value, i) == int('0') then i + 1 else runOf(value, i, isDigit)
 
 // `-? ( 0 | [1-9] [0-9]* )`
 private jsonInt(value: string) -> bool
   val i = jsonIntegerPart(value)
-  i > 0 && i == value.byteLength
+  i > 0 and i == value.byteLength
 
 // `-? ( 0 | [1-9] [0-9]* ) ( \. [0-9]* )? ( [eE] [-+]? [0-9]+ )?`
 private jsonFloat(value: string) -> bool
   var i = jsonIntegerPart(value)
   if i < 0 then return false
-  if i < value.byteLength && byteCode(value, i) == int('.') then i = runOf(value, i + 1, isDigit)
+  if i < value.byteLength and byteCode(value, i) == int('.') then i = runOf(value, i + 1, isDigit)
   exponentEnds(value, i)
 
 // The integer an `!!int` scalar's text writes, in any of the core schema's forms.
@@ -211,14 +211,14 @@ private floatValue(value: string) -> Option[real]
     ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" -> return Some(real.PositiveInfinity)
     "-.inf" | "-.Inf" | "-.INF" -> return Some(real.NegativeInfinity)
     _ -> ()
-  if !coreFloat(value) && !coreInt(value) then return None
-  if value.startsWith("0o") || value.startsWith("0x") then return intValue(value).map(
+  if not coreFloat(value) and not coreInt(value) then return None
+  if value.startsWith("0o") or value.startsWith("0x") then return intValue(value).map(
     n -> realOf(n)
   )
   // A fraction point with no digit after it (`1.`, `1.e5`) takes a zero, and a `+` goes.
   val text = value.stripPrefix("+")
   val dot = text.indexOf('.')
-  val digits = if dot >= 0 && (dot + 1 == text.byteLength || !isDigit(byteCode(text, dot + 1)))
+  val digits = if dot >= 0 and (dot + 1 == text.byteLength or not isDigit(byteCode(text, dot + 1)))
     text.sliceUntil(dot + 1) + "0" + text.sliceFrom(dot + 1)
   else
     text

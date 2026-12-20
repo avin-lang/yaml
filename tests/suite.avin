@@ -71,7 +71,7 @@ notation(kind: EventKind) -> string = kind match
 // Where two event listings part: the number of the first event that differs and both versions of it.
 firstDifference(expected: Vector[string], got: Vector[string]) -> string
   var i = 0
-  while i < expected.length && i < got.length && expected(i) == got(i)
+  while i < expected.length and i < got.length and expected(i) == got(i)
     i += 1
   val e = if i < expected.length then expected(i) else "(end)"
   val g = if i < got.length then got(i) else "(end)"
@@ -98,7 +98,7 @@ wholeSuite()
   val ids = caseIds()
   val failures = Buffer[string]()
   for id in ids
-    if !pinned.contains(id)
+    if not pinned.contains(id)
       check(id) match
         Some(why) -> failures.addOne(s"$id: $why")
         None -> ()

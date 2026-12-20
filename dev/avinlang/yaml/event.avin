@@ -41,7 +41,7 @@ impl YamlError
     for step in path
       step match
         Key(name) ->
-          if !first then out.writeChar('.')
+          if not first then out.writeChar('.')
           out.write(name)
         Index(i) -> out.write(s"[$i]")
       first = false

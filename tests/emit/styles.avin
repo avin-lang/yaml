@@ -165,7 +165,7 @@ plainIndicatorsFirst()
     "}a",
   ]
     val text = str(s)
-    assert(text.startsWith("'") || text.startsWith("\""))
+    assert(text.startsWith("'") or text.startsWith("\""))
     assertEq(reloaded(text), s)
 
 @test("a document marker at the start of a string is quoted")
@@ -936,9 +936,9 @@ everyString()
             Ok(n) -> Some(find(n))
             Err(_) -> None
           val ok = back match
-            Some(b) -> b.tag == yaml.strTag && b.text == Some(s)
+            Some(b) -> b.tag == yaml.strTag and b.text == Some(s)
             None -> false
-          if !ok
+          if not ok
             failures += 1
             if failures <= 10 then println(s"${escaped(s)} as $style: ${escaped(text)}")
   assert(checked > 300000)
@@ -969,7 +969,7 @@ everyStringEvent()
             _ -> true
           )
           Err(_) -> false
-        if !ok
+        if not ok
           failures += 1
           if failures <= 10 then println(s"${escaped(s)} as $style: ${escaped(text)}")
   assertEq(failures, 0)
@@ -980,7 +980,7 @@ class Lcg(seed: long)
 
   next(bound: int) -> int
     state = state *% long(6364136223846793005) +% long(1442695040888963407)
-    int((state >>> 33) % long(bound))
+    int((state >>> 33) rem long(bound))
 
 @test(
   "longer random strings of tricky characters and words, in every style and place, read back as themselves"
@@ -1024,7 +1024,7 @@ randomStrings()
       val ok = yaml.load(text) match
         Ok(b) -> find(b).text == Some(s)
         Err(_) -> false
-      if !ok
+      if not ok
         failures += 1
         if failures <= 10 then println(s"${escaped(s)} as $style: ${escaped(text)}")
     k += 1

@@ -12,10 +12,10 @@ body(text: string) -> Vector[string]
     Ok(es) -> es
     Err(e) -> fail(s"$e")
   events.map(e -> notation(e.kind)).filter(
-    s -> !s.startsWith("+STR")
-      && !s.startsWith("-STR")
-      && !s.startsWith("+DOC")
-      && !s.startsWith("-DOC")
+    s -> not s.startsWith("+STR")
+      and not s.startsWith("-STR")
+      and not s.startsWith("+DOC")
+      and not s.startsWith("-DOC")
   )
 
 // The one scalar `text` holds, as the notation writes it.

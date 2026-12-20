@@ -12,7 +12,7 @@ import dev.avinlang.yaml.{
 }
 
 // The cases that must parse.
-validCases() -> Vector[string] = caseIds().filter(id -> !fs.exists(s"$suiteDir/$id/error"))
+validCases() -> Vector[string] = caseIds().filter(id -> not fs.exists(s"$suiteDir/$id/error"))
 
 caseText(id: string) -> string = fs.readText(s"$suiteDir/$id/in.yaml").ok.get
 
@@ -55,7 +55,7 @@ eventTrip(events: Vector[EventKind], options: DumpOptions, styles: bool) -> Opti
     return Some(s"${firstDifference(want, got)}\n$text")
   var i = 0
   while i < events.length
-    if !keepsMarkers(events(i), again(i)) then return Some(s"a marker was dropped\n$text")
+    if not keepsMarkers(events(i), again(i)) then return Some(s"a marker was dropped\n$text")
     i += 1
   None
 
@@ -162,7 +162,7 @@ keepsStyles(original: Node, again: Node) -> bool
   var i = 0
   while i < a.length
     if a(i) != b(i)
-      if !(a(i) is ScalarStyle.Plain) || b(i) is ScalarStyle.Folded then return false
+      if not (a(i) is ScalarStyle.Plain) or b(i) is ScalarStyle.Folded then return false
     i += 1
   true
 
@@ -183,9 +183,9 @@ treeTrip(id: string, schema: Schema, dump: DumpOptions) -> Option[string]
     val want = shape(docs(i).root)
     val got = shape(again(i).root)
     if want != got then return Some(s"document ${i + 1}: expected $want, got $got\n$text")
-    if !keepsStyles(docs(i).root, again(i).root)
+    if not keepsStyles(docs(i).root, again(i).root)
       return Some(s"document ${i + 1}: a scalar's style changed\n$text")
-    if docs(i).version != again(i).version || docs(i).tags != again(i).tags
+    if docs(i).version != again(i).version or docs(i).tags != again(i).tags
       return Some(s"document ${i + 1}'s directives differ\n$text")
     i += 1
   None
