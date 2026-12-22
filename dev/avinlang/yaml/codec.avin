@@ -255,7 +255,7 @@ impl[A: YamlEncoder] YamlEncoder for Option[A]
   encode(omitNone: bool) -> Node = self match
     Some(a) -> a.encode(omitNone)
     None -> nullNode
-  override isYamlNone() -> bool = self is None
+  isYamlNone() -> bool = self is None
 
 impl[A: YamlDecoder] YamlDecoder for Option[A]
   static decode(node: Node) -> Result[Option[A], YamlError] =
