@@ -225,13 +225,13 @@ private floatValue(value: string) -> Option[real]
   val leading = if digits.startsWith(".") then "0" + digits elif digits.startsWith(
     "-."
   ) then "-0" + digits.sliceFrom(1) else digits
-  leading.toRealOption() match
+  leading.toRealOption match
     Some(x) -> Some(x)
     None -> Some(if leading.startsWith("-") then real.NegativeInfinity else real.PositiveInfinity)
 
 // `n` as the nearest `real`.
 private realOf(n: BigInt) -> real
   if n.toLongOption is Some(v) then return real(v)
-  n.toString().toRealOption().getOrElse(
+  n.toString().toRealOption.getOrElse(
     if n.sign < 0 then real.NegativeInfinity else real.PositiveInfinity
   )

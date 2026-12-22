@@ -94,7 +94,7 @@ class JsonReader(text: string)
               or cs(i) == 'E'
           ))
         i += 1
-      JNumber(cs.slice(from, i).mkString("").toReal())
+      JNumber(cs.slice(from, i).mkString("").toReal)
 
   private hex4() -> int
     var n = 0
