@@ -892,7 +892,7 @@ allStrings(length: int) -> Vector[string]
     val next = Buffer[string]()
     for s in level
       for c in trickyChars
-        next.addOne(s + c.toString())
+        next.addOne(s + c.toString)
     out.addAll(next)
     level = next.toVector
     k += 1
@@ -987,7 +987,7 @@ class Lcg(seed: long)
 )
 randomStrings()
   val rng = Lcg(42)
-  val pieces = trickyChars.map(c -> c.toString()) ++ [
+  val pieces = trickyChars.map(c -> c.toString) ++ [
     "word",
     "  ",
     "\n\n",

@@ -286,7 +286,7 @@ private escapeUri(text: string, keep: (char) -> bool) -> string
     if isUriChar(c) and keep(c)
       out.writeChar(c)
     else
-      for b in c.toString().utf8
+      for b in c.toString.utf8
         out.write("%")
         out.write(hexText(int(b), 2))
   out.text

@@ -151,10 +151,10 @@ private canonicalValue(value: string, tag: string) -> string
   if tag == nullTag then return "null"
   if tag == boolTag and coreBool(value) then return value.toLower
   if tag == intTag
-    if intValue(value) is Some(n) then return n.toString()
+    if intValue(value) is Some(n) then return n.toString
   if tag == floatTag
     if floatValue(value) is Some(x)
       if x.isNaN then return ".nan"
       if x == 0.0 then return "0"
-      return x.toString()
+      return x.toString
   value

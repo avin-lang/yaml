@@ -232,6 +232,6 @@ private floatValue(value: string) -> Option[real]
 // `n` as the nearest `real`.
 private realOf(n: BigInt) -> real
   if n.toLongOption is Some(v) then return real(v)
-  n.toString().toRealOption.getOrElse(
+  n.toString.toRealOption.getOrElse(
     if n.sign < 0 then real.NegativeInfinity else real.PositiveInfinity
   )

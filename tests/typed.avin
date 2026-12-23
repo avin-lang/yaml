@@ -65,7 +65,7 @@ data Grid(cells: Map[Vector[int], string]) derives YamlEncoder, YamlDecoder
 data Port(number: int) derives YamlEncoder, YamlDecoder
 
 impl Missable for Port
-  static whenMissing() -> Option[Port] = Some(Port(80))
+  static whenMissing -> Option[Port] = Some(Port(80))
 
 data Listener(host: string, port: Port) derives YamlEncoder, YamlDecoder
 

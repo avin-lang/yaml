@@ -188,7 +188,7 @@ impl YamlDecoder for long
       None -> Err(outOfRange("a long", node))
 
 impl YamlEncoder for BigInt
-  encode(omitNone: bool) -> Node = scalarNode(self.toString(), intTag)
+  encode(omitNone: bool) -> Node = scalarNode(self.toString, intTag)
   isYamlNone() -> bool = false
 
 impl YamlDecoder for BigInt
@@ -216,7 +216,7 @@ private realText(x: real) -> string
 // A decimal is a `!!float` of its digits, read from a `!!float` other than `.inf` and `.nan`, or
 // from an `!!int`, exactly.
 impl YamlEncoder for BigDecimal
-  encode(omitNone: bool) -> Node = scalarNode(self.toString(), floatTag)
+  encode(omitNone: bool) -> Node = scalarNode(self.toString, floatTag)
   isYamlNone() -> bool = false
 
 impl YamlDecoder for BigDecimal
@@ -399,7 +399,7 @@ private decodeEntries[K: YamlDecoder, A: YamlDecoder, M](
 // The derived encoder: a mapping of the value's fields, by name, each written by its own type's
 // encoder. A type of several variants writes its variant's name first, under its discriminator key.
 derive YamlEncoder for T
-  encode(omitNone: bool) -> Node = T.walk(self, FieldWriter(T.shape(), omitNone)).result()
+  encode(omitNone: bool) -> Node = T.walk(self, FieldWriter(T.shape, omitNone)).result()
 
 private class FieldWriter(shape: TypeShape, omitNone: bool)
   private val entries = Buffer[(Node, Node)]()
@@ -425,7 +425,7 @@ impl FieldWriter
 // deriving type keeps `Missable`'s default, `None`, unless it implements `Missable` itself.
 derive YamlDecoder for T
   // Each variant's fields by their names in YAML, built the first time the type decodes.
-  static lazy val keyTables: Vector[HashMap[string, int]] = T.shape().variants.map(keyTable)
+  static lazy val keyTables: Vector[HashMap[string, int]] = T.shape.variants.map(keyTable)
   static decode(node: Node) -> Result[T, YamlError] = T.build(FieldReader(node, keyTables))
 
 // A variant's fields by their names in YAML. A name is the first field not marked `@YamlOmit` that
@@ -484,6 +484,6 @@ impl FieldReader
     e -> e.inField(keyOf(f))
   )
 
-  missing[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] = F.whenMissing() match
+  missing[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] = F.whenMissing match
     Some(value) -> Ok(value)
     None -> Err(YamlError(s"missing field \"${keyOf(f)}\"", node.start))
