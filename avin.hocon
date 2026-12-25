@@ -1,1 +1,1 @@
-package { name = "yaml", version = "0.0.3", avin = "0.0.82", description = "YAML 1.2: reading and writing YAML text, as a document tree and to a program's own types" }
+package { name = "yaml", version = "0.0.4", avin = "0.0.83", description = "YAML 1.2: reading and writing YAML text, as a document tree and to a program's own types" }
