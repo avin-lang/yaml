@@ -234,9 +234,9 @@ mapErrors()
 @test("an error inside an aliased node is at the node its anchor names")
 aliasErrors()
   assertEq(
-    decodeFailure[Holder[Vector[Host]]](
-      "defs: &b {host: h, port: x}\nitem: [{host: g, port: 1}, *b]"
-    ),
+    decodeFailure[
+      Holder[Vector[Host]],
+    ]("defs: &b {host: h, port: x}\nitem: [{host: g, port: 1}, *b]"),
     "item[1].port: expected an int, found a string at line 1, column 26",
   )
 

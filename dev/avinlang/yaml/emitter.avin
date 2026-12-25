@@ -26,10 +26,8 @@ data DumpOptions(
 )
 
 // The YAML text of the node tree `node` as one document, or why it cannot be written.
-dump(node: Node, options: DumpOptions = DumpOptions()) -> Result[string, YamlError] = dumpAll(
-  [node],
-  options,
-)
+dump(node: Node, options: DumpOptions = DumpOptions()) -> Result[string, YamlError] =
+  dumpAll([node], options)
 
 // The YAML text of a stream with one document for each node of `nodes`.
 dumpAll(nodes: Vector[Node], options: DumpOptions = DumpOptions()) -> Result[string, YamlError]
@@ -75,10 +73,8 @@ private plainTag(schema: Schema, value: string) -> Option[string] = schema match
 // recursion so a tree as deep as any text can hold is written. A node with an anchor that is the
 // same as the node its anchor last named is written as an alias of it: a tree read from text shares
 // the node an alias names, anchor and marks included, so each alias is written back as one.
-private writeTree(emitter: Emitter, root: Node, schema: Schema) -> Result[unit, YamlError] = TreeWriter(
-  emitter,
-  schema,
-).write(root)
+private writeTree(emitter: Emitter, root: Node, schema: Schema) -> Result[unit, YamlError] =
+  TreeWriter(emitter, schema).write(root)
 
 private class TreeWriter(emitter: Emitter, schema: Schema)
   private val anchors = MutableMap[string, Node]()
@@ -191,9 +187,7 @@ private isIndicator(c: char) -> bool = "-?:,[]{}#&*!|>'\"%@`".indexOf(c) >= 0
 // A character a double-quoted scalar writes as an escape.
 private needsEscape(c: char) -> bool
   val i = int(c)
-  not isPrintable(
-    c
-  ) or c == '\t' or c == '\n' or c == '\r' or c == '"' or c == '\\' or i == 0x85 or i == 0x2028 or i == 0x2029 or i == 0xfeff
+  not isPrintable(c) or c == '\t' or c == '\n' or c == '\r' or c == '"' or c == '\\' or i == 0x85 or i == 0x2028 or i == 0x2029 or i == 0xfeff
 
 // Whether only a double-quoted scalar can hold `c`.
 private isSpecial(c: char) -> bool = not isPrintable(c) or c == '\r' or int(c) == 0xfeff
@@ -260,7 +254,15 @@ private analyze(cs: Array[char], beforeColon: bool) -> Analysis
         blockPlain = false
         flowPlain = false
       i += 1
-  Analysis(n == 0, multiline, special, blockPlain, flowPlain, not special and not spaceBreak, not special)
+  Analysis(
+    n == 0,
+    multiline,
+    special,
+    blockPlain,
+    flowPlain,
+    not special and not spaceBreak,
+    not special,
+  )
 
 // Whether a continuation line of a plain scalar may begin at `i` without reading as a comment or an
 // indicator.
@@ -274,9 +276,11 @@ private startsLineSafely(cs: Array[char], i: int) -> bool
 // Whether a plain or single-quoted scalar may be folded at the space at `i`: between two characters
 // that are not blanks, and not before one that would begin the next line as an indicator.
 private foldsAt(cs: Array[char], i: int) -> bool
-  i > 0 and i + 1 < cs.length and not isBlankOrBreak(
-    cs(i - 1)
-  ) and not isBlankOrBreak(cs(i + 1)) and startsLineSafely(cs, i + 1)
+  i > 0
+    and i + 1 < cs.length
+    and not isBlankOrBreak(cs(i - 1))
+    and not isBlankOrBreak(cs(i + 1))
+    and startsLineSafely(cs, i + 1)
 
 // A tag's or a tag prefix's characters with every one a URI may not hold, and every one `keep`
 // refuses, written as `%` escapes of its UTF-8 bytes.
@@ -387,9 +391,11 @@ class Emitter(options: DumpOptions = DumpOptions())
       style: ScalarStyle,
       plainImplicit: bool,
       quotedImplicit: bool,
-  ) -> Result[unit, YamlError] = enqueue(
-    Queued(EventKind.Scalar(anchor, tag, value, style), plainImplicit, quotedImplicit)
-  )
+  ) -> Result[unit, YamlError] = enqueue(Queued(
+    EventKind.Scalar(anchor, tag, value, style),
+    plainImplicit,
+    quotedImplicit,
+  ))
 
   private enqueue(q: Queued) -> Result[unit, YamlError]
     failed match
@@ -471,9 +477,8 @@ class Emitter(options: DumpOptions = DumpOptions())
         while i < directives.length
           var j = i + 1
           while j < directives.length
-            if directives(i).handle == directives(j).handle then return Err(
-              fault(s"the tag handle ${directives(i).handle} is declared twice")
-            )
+            if directives(i).handle == directives(j).handle
+              return Err(fault(s"the tag handle ${directives(i).handle} is declared twice"))
             j += 1
           i += 1
         val hasDirectives = version.isDefined or directives.nonEmpty
@@ -642,9 +647,7 @@ class Emitter(options: DumpOptions = DumpOptions())
       SequenceStart(anchor, tag, style) ->
         properties(anchor, tag)?
         val flow = flowLevel > 0
-          or options.collections.getOrElse(
-            style
-          ) is Flow
+          or options.collections.getOrElse(style) is Flow
           or simpleKeyContext
           or queue.nonEmpty and queue(0).kind is SequenceEnd
         state = if flow then EmitState.ExpectFlowSequenceFirstItem else EmitState.ExpectBlockSequenceFirstItem
@@ -652,9 +655,7 @@ class Emitter(options: DumpOptions = DumpOptions())
       MappingStart(anchor, tag, style) ->
         properties(anchor, tag)?
         val flow = flowLevel > 0
-          or options.collections.getOrElse(
-            style
-          ) is Flow
+          or options.collections.getOrElse(style) is Flow
           or simpleKeyContext
           or queue.nonEmpty and queue(0).kind is MappingEnd
         state = if flow then EmitState.ExpectFlowMappingFirstKey else EmitState.ExpectBlockMappingFirstKey
@@ -688,9 +689,8 @@ class Emitter(options: DumpOptions = DumpOptions())
           None -> true
         if longer then best = Some(d)
     best match
-      Some(d) -> Ok(
-        d.handle + escapeUri(tag.stripPrefix(d.prefix), c -> not isFlowIndicator(c) and c != '!')
-      )
+      Some(d) -> Ok(d.handle
+        + escapeUri(tag.stripPrefix(d.prefix), c -> not isFlowIndicator(c) and c != '!'))
       None -> Ok("!<" + escapeUri(tag, c -> true) + ">")
 
   private writeScalar(
@@ -737,11 +737,16 @@ class Emitter(options: DumpOptions = DumpOptions())
           (if flow then a.flowPlain else a.blockPlain) and not (simpleKeyContext and a.multiline)
         if fits and (q.plainImplicit or not q.quotedImplicit) then ScalarStyle.Plain else fallback
       SingleQuoted ->
-        if a.single and not (
-          simpleKeyContext and a.multiline
-        ) then ScalarStyle.SingleQuoted else ScalarStyle.DoubleQuoted
+        if a.single and not (simpleKeyContext and a.multiline)
+          ScalarStyle.SingleQuoted
+        else
+          ScalarStyle.DoubleQuoted
       DoubleQuoted -> ScalarStyle.DoubleQuoted
-      Literal | Folded -> if a.block and not flow and not simpleKeyContext then requested else ScalarStyle.DoubleQuoted
+      Literal | Folded ->
+        if a.block and not flow and not simpleKeyContext
+          requested
+        else
+          ScalarStyle.DoubleQuoted
 
   private increaseIndent(flow: bool)
     indents.addOne(indent)
@@ -934,7 +939,11 @@ class Emitter(options: DumpOptions = DumpOptions())
         if breaks
           writeIndent()
           leadingSpaces = isBlank(c)
-        if not breaks and c == ' ' and not leadingSpaces and foldsAt(cs, i) and passesWidth(cs, i, false)
+        if (not breaks
+            and c == ' '
+            and not leadingSpaces
+            and foldsAt(cs, i)
+            and passesWidth(cs, i, false))
           writeIndent()
         else
           put(c)

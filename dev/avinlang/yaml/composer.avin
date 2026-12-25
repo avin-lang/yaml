@@ -34,9 +34,8 @@ load(text: string, options: LoadOptions = LoadOptions()) -> Result[Node, YamlErr
       Ok(Node(NodeKind.Scalar("", ScalarStyle.Plain), emptyTag(options.schema), None, at, at))
     Some(doc) ->
       composer.next()? match
-        Some(second) -> Err(
-          YamlError("expected a single document, but the stream has another", second.start)
-        )
+        Some(second) ->
+          Err(YamlError("expected a single document, but the stream has another", second.start))
         None -> Ok(doc.root)
 
 // The root nodes of every document of `text`, or the first thing wrong with it.
@@ -175,26 +174,22 @@ class Composer(text: string, options: LoadOptions = LoadOptions())
       mark: Mark,
   ) -> Result[(Node, long), YamlError] = anchors.get(name) match
     None -> Err(YamlError(s"the alias *$name names no anchor before it", mark))
-    Some(Unfinished) -> Err(
-      YamlError(
-        s"the alias *$name is inside the node it names, and a node cannot contain itself",
-        mark,
-      )
-    )
+    Some(Unfinished) -> Err(YamlError(
+      s"the alias *$name is inside the node it names, and a node cannot contain itself",
+      mark,
+    ))
     Some(Finished(n, count)) ->
       aliasCount = capped(aliasCount + count)
-      if aliasCount > long(options.maxAliasNodes) then return Err(
-        YamlError(
+      if aliasCount > long(options.maxAliasNodes)
+        return Err(YamlError(
           s"the document's aliases stand for more than ${options.maxAliasNodes} nodes",
           mark,
-        )
-      )
+        ))
       Ok((n, count))
 
   // `n` above the limit stays just above it, so counts never overflow.
-  private capped(n: long) -> long = if n > long(
-    options.maxAliasNodes
-  ) then long(options.maxAliasNodes) + 1 else n
+  private capped(n: long) -> long =
+    if n > long(options.maxAliasNodes) then long(options.maxAliasNodes) + 1 else n
 
   // Adds the finished node `n`, standing for `count` nodes and read at `mark`, to the collection `f`:
   // as an item, a key, or the value of the key before it. A key equal to one before it is an error.
@@ -205,9 +200,8 @@ class Composer(text: string, options: LoadOptions = LoadOptions())
       return Ok(())
     f.key match
       None ->
-        if not f.keys.add(canonical(n)) then return Err(
-          YamlError("this mapping key is a duplicate of one before it", mark)
-        )
+        if not f.keys.add(canonical(n))
+          return Err(YamlError("this mapping key is a duplicate of one before it", mark))
         f.key = Some(n)
       Some(k) ->
         f.entries.addOne((k, n))

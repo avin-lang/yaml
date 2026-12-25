@@ -85,24 +85,20 @@ class JsonReader(text: string)
     else
       val from = i
       while (i < cs.length
-          and (
-            '0' <= cs(i) <= '9'
-              or cs(i) == '-'
-              or cs(i) == '+'
-              or cs(i) == '.'
-              or cs(i) == 'e'
-              or cs(i) == 'E'
-          ))
+          and ('0' <= cs(i) <= '9'
+            or cs(i) == '-'
+            or cs(i) == '+'
+            or cs(i) == '.'
+            or cs(i) == 'e'
+            or cs(i) == 'E'))
         i += 1
       JNumber(cs.slice(from, i).mkString("").toReal)
 
   private hex4() -> int
     var n = 0
-    for k in 0 ..< 4
+    for k in 0..<4
       val c = cs(i + k)
-      val d = if '0' <= c <= '9' then int(c) - int(
-        '0'
-      ) elif 'a' <= c <= 'f' then int(c) - int('a') + 10 else int(c)
+      val d = if '0' <= c <= '9' then int(c) - int('0') elif 'a' <= c <= 'f' then int(c) - int('a') + 10 else int(c)
         - int('A')
         + 10
       n = n * 16 + d
@@ -144,9 +140,8 @@ toJson(n: Node) -> JsonValue
   n.kind match
     NodeKind.Scalar(v, _) -> JString(v)
     NodeKind.Sequence(items, _) -> JArray(items.map(toJson))
-    NodeKind.Mapping(entries, _) -> JObject(
-      entries.map(e -> (e.0.text.getOrElse("?"), toJson(e.1)))
-    )
+    NodeKind.Mapping(entries, _) ->
+      JObject(entries.map(e -> (e.0.text.getOrElse("?"), toJson(e.1))))
 
 // What is wrong with case `id`'s tree, or `None` where it matches `in.json`.
 compareCase(id: string) -> Option[string]
@@ -187,9 +182,7 @@ suiteTrees()
 // key again.
 val duplicateKeyCases = ["2JQS", "X38W"]
 
-@test(
-  "every case that must parse also composes but those that repeat a key, and every prefix composes or fails without a trap"
-)
+@test("every case that must parse also composes but those that repeat a key, and every prefix composes or fails without a trap")
 suiteComposes()
   val failures = Buffer[string]()
   for id in caseIds()

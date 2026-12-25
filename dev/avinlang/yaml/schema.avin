@@ -43,16 +43,16 @@ private scalarTag(
 ) -> Result[string, YamlError] = written match
   Some("!") -> Ok(strTag)
   Some(tag) ->
-    if tag == seqTag or tag == mapTag then return Err(
-      YamlError(s"a scalar cannot have the tag ${shortTag(tag)}", mark)
-    )
+    if tag == seqTag or tag == mapTag
+      return Err(YamlError(s"a scalar cannot have the tag ${shortTag(tag)}", mark))
     if (not (schema is Failsafe)
         and (tag == nullTag or tag == boolTag or tag == intTag or tag == floatTag))
       if implicitTag(schema, value) is Some(t)
         if t == tag or tag == floatTag and t == intTag then return Ok(tag)
-      return Err(
-        YamlError(s"`$value` is not a ${shortTag(tag)} in the ${schemaName(schema)} schema", mark)
-      )
+      return Err(YamlError(
+        s"`$value` is not a ${shortTag(tag)} in the ${schemaName(schema)} schema",
+        mark,
+      ))
     Ok(tag)
   None ->
     if not (style is ScalarStyle.Plain) then return Ok(strTag)
@@ -122,9 +122,8 @@ private isDigit(b: int) -> bool = int('0') <= b <= int('9')
 
 private isOctal(b: int) -> bool = int('0') <= b <= int('7')
 
-private isHex(
-    b: int
-) -> bool = int('0') <= b <= int('9') or int('a') <= b <= int('f') or int('A') <= b <= int('F')
+private isHex(b: int) -> bool =
+  int('0') <= b <= int('9') or int('a') <= b <= int('f') or int('A') <= b <= int('F')
 
 // The index after the run of bytes from `i` that `p` accepts.
 private runOf(s: string, i: int, p: (int) -> bool) -> int
@@ -135,9 +134,10 @@ private runOf(s: string, i: int, p: (int) -> bool) -> int
 
 // The index after a `+` or `-` at `i`, or `i` where there is none.
 private afterSign(s: string, i: int) -> int
-  if i < s.byteLength and (
-    byteCode(s, i) == int('+') or byteCode(s, i) == int('-')
-  ) then i + 1 else i
+  if i < s.byteLength and (byteCode(s, i) == int('+') or byteCode(s, i) == int('-'))
+    i + 1
+  else
+    i
 
 // `[-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+`
 private coreInt(value: string) -> bool
@@ -212,9 +212,8 @@ private floatValue(value: string) -> Option[real]
     "-.inf" | "-.Inf" | "-.INF" -> return Some(real.NegativeInfinity)
     _ -> ()
   if not coreFloat(value) and not coreInt(value) then return None
-  if value.startsWith("0o") or value.startsWith("0x") then return intValue(value).map(
-    n -> realOf(n)
-  )
+  if value.startsWith("0o") or value.startsWith("0x")
+    return intValue(value).map(n -> realOf(n))
   // A fraction point with no digit after it (`1.`, `1.e5`) takes a zero, and a `+` goes.
   val text = value.stripPrefix("+")
   val dot = text.indexOf('.')
@@ -222,9 +221,13 @@ private floatValue(value: string) -> Option[real]
     text.sliceUntil(dot + 1) + "0" + text.sliceFrom(dot + 1)
   else
     text
-  val leading = if digits.startsWith(".") then "0" + digits elif digits.startsWith(
-    "-."
-  ) then "-0" + digits.sliceFrom(1) else digits
+  val leading =
+    if digits.startsWith(".")
+      "0" + digits
+    elif digits.startsWith("-.")
+      "-0" + digits.sliceFrom(1)
+    else
+      digits
   leading.toRealOption match
     Some(x) -> Some(x)
     None -> Some(if leading.startsWith("-") then real.NegativeInfinity else real.PositiveInfinity)
@@ -232,6 +235,5 @@ private floatValue(value: string) -> Option[real]
 // `n` as the nearest `real`.
 private realOf(n: BigInt) -> real
   if n.toLongOption is Some(v) then return real(v)
-  n.toString.toRealOption.getOrElse(
-    if n.sign < 0 then real.NegativeInfinity else real.PositiveInfinity
-  )
+  n.toString.toRealOption.getOrElse(if n.sign < 0 then real.NegativeInfinity
+    else real.PositiveInfinity)

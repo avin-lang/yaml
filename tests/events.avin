@@ -11,12 +11,11 @@ body(text: string) -> Vector[string]
   val events = yaml.events(text) match
     Ok(es) -> es
     Err(e) -> fail(s"$e")
-  events.map(e -> notation(e.kind)).filter(
-    s -> not s.startsWith("+STR")
+  events.map(e -> notation(e.kind)).filter(s ->
+    not s.startsWith("+STR")
       and not s.startsWith("-STR")
       and not s.startsWith("+DOC")
-      and not s.startsWith("-DOC")
-  )
+      and not s.startsWith("-DOC"))
 
 // The one scalar `text` holds, as the notation writes it.
 scalar(text: string) -> string
@@ -144,9 +143,11 @@ properties()
 
 @test("a %TAG directive gives a handle its prefix for that document only")
 tagDirectives()
-  val events = yaml.events(
-    "%TAG !e! tag:e.com,2000:\n--- !e!x a\n...\n--- !!str b"
-  ).ok.get.map(e -> notation(e.kind))
+  val events = yaml
+    .events("%TAG !e! tag:e.com,2000:\n--- !e!x a\n...\n--- !!str b")
+    .ok
+    .get
+    .map(e -> notation(e.kind))
   assertEq(
     events,
     [

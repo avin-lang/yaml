@@ -21,21 +21,11 @@ scalarNode(value: string, tag: string = yaml.strTag, style: ScalarStyle = Scalar
   here,
 )
 
-seqNode(items: Vector[Node], style: CollectionStyle = CollectionStyle.Block) -> Node = Node(
-  NodeKind.Sequence(items, style),
-  yaml.seqTag,
-  None,
-  here,
-  here,
-)
+seqNode(items: Vector[Node], style: CollectionStyle = CollectionStyle.Block) -> Node =
+  Node(NodeKind.Sequence(items, style), yaml.seqTag, None, here, here)
 
-mapNode(entries: Vector[(Node, Node)], style: CollectionStyle = CollectionStyle.Block) -> Node = Node(
-  NodeKind.Mapping(entries, style),
-  yaml.mapTag,
-  None,
-  here,
-  here,
-)
+mapNode(entries: Vector[(Node, Node)], style: CollectionStyle = CollectionStyle.Block) -> Node =
+  Node(NodeKind.Mapping(entries, style), yaml.mapTag, None, here, here)
 
 withAnchor(n: Node, name: string) -> Node = Node(n.kind, n.tag, Some(name), n.start, n.end)
 
@@ -422,12 +412,10 @@ explicitKeys()
     "? a: b\n: v\n",
   )
   assertEq(
-    dumped(
-      mapNode(
-        [(seqNode([scalarNode("a")], CollectionStyle.Flow), scalarNode("v"))],
-        CollectionStyle.Flow,
-      )
-    ),
+    dumped(mapNode(
+      [(seqNode([scalarNode("a")], CollectionStyle.Flow), scalarNode("v"))],
+      CollectionStyle.Flow,
+    )),
     "{? [a] : v}\n",
   )
   assertEq(
@@ -475,13 +463,11 @@ emptyFlowValues()
   assertEq(dumped(mapNode([(scalarNode("a"), nul)], CollectionStyle.Flow)), "{a: }\n")
   assertEq(dumped(seqNode([nul], CollectionStyle.Flow)), "[!!null '']\n")
   assertEq(
-    emitted(
-      [
-        EventKind.SequenceStart(None, None, CollectionStyle.Flow),
-        plainEvent(""),
-        EventKind.SequenceEnd,
-      ]
-    ),
+    emitted([
+      EventKind.SequenceStart(None, None, CollectionStyle.Flow),
+      plainEvent(""),
+      EventKind.SequenceEnd,
+    ]),
     "['']\n",
   )
 
@@ -489,19 +475,15 @@ emptyFlowValues()
 
 @test("collections are written in their own style, nested blocks indented and compact in sequences")
 collectionStyles()
-  val inner = mapNode(
-    [
-      (scalarNode("x"), scalarNode("1", yaml.intTag)),
-      (scalarNode("y"), seqNode([scalarNode("a"), scalarNode("b")])),
-    ]
-  )
-  val doc = mapNode(
-    [
-      (scalarNode("top"), inner),
-      (scalarNode("list"), seqNode([inner, seqNode([scalarNode("c")])])),
-      (scalarNode("flow"), seqNode([scalarNode("a"), inner], CollectionStyle.Flow)),
-    ]
-  )
+  val inner = mapNode([
+    (scalarNode("x"), scalarNode("1", yaml.intTag)),
+    (scalarNode("y"), seqNode([scalarNode("a"), scalarNode("b")])),
+  ])
+  val doc = mapNode([
+    (scalarNode("top"), inner),
+    (scalarNode("list"), seqNode([inner, seqNode([scalarNode("c")])])),
+    (scalarNode("flow"), seqNode([scalarNode("a"), inner], CollectionStyle.Flow)),
+  ])
   assertEq(
     dumped(doc),
     "top:\n  x: 1\n  y:\n    - a\n    - b\nlist:\n  - x: 1\n    y:\n      - a\n      - b\n  - - c\nflow: [a, {x: 1, y: [a, b]}]\n",
@@ -578,9 +560,13 @@ tagForms()
     "!bag []\n",
   )
   assertEq(
-    dumped(
-      Node(NodeKind.Mapping([], CollectionStyle.Block), "tag:yaml.org,2002:set", None, here, here)
-    ),
+    dumped(Node(
+      NodeKind.Mapping([], CollectionStyle.Block),
+      "tag:yaml.org,2002:set",
+      None,
+      here,
+      here,
+    )),
     "!!set {}\n",
   )
 
@@ -610,13 +596,11 @@ tagDirectives()
     TagDirective("!e!", "tag:example.com,2000:"),
     TagDirective("!f!", "tag:example.com,2000:app/"),
   ]
-  val root = seqNode(
-    [
-      scalarNode("a", "tag:example.com,2000:x"),
-      scalarNode("b", "tag:example.com,2000:app/y"),
-      scalarNode("c", "tag:yaml.org,2002:binary"),
-    ]
-  )
+  val root = seqNode([
+    scalarNode("a", "tag:example.com,2000:x"),
+    scalarNode("b", "tag:example.com,2000:app/y"),
+    scalarNode("c", "tag:yaml.org,2002:binary"),
+  ])
   val doc = Document(root, None, tags, false, false, here, here)
   val text = yaml.dumpDocuments([doc]).ok.get
   assertEq(
@@ -646,13 +630,11 @@ tagDirectivesOverride()
 nonSpecificTag()
   assertEq(emitted([EventKind.Scalar(None, Some("!"), "a", ScalarStyle.Plain)]), "! a\n")
   assertEq(
-    emitted(
-      [
-        EventKind.SequenceStart(None, Some("!"), CollectionStyle.Block),
-        plainEvent("a"),
-        EventKind.SequenceEnd,
-      ]
-    ),
+    emitted([
+      EventKind.SequenceStart(None, Some("!"), CollectionStyle.Block),
+      plainEvent("a"),
+      EventKind.SequenceEnd,
+    ]),
     "!\n- a\n",
   )
 
@@ -672,9 +654,7 @@ redefinedAnchors()
   val outer = yaml.load("&a [&a x, *a]").ok.get
   assertEq(dumped(outer), "&a [&a x, *a]\n")
 
-@test(
-  "a built node given an anchor is written with it, and an equal one with the same anchor as an alias"
-)
+@test("a built node given an anchor is written with it, and an equal one with the same anchor as an alias")
 builtAnchors()
   val shared = withAnchor(scalarNode("v"), "s")
   assertEq(dumped(seqNode([shared, shared, scalarNode("v")])), "- &s v\n- *s\n- v\n")
@@ -742,9 +722,7 @@ bareAfterEnd()
   val b = Document(scalarNode("b"), None, [], false, false, here, here)
   assertEq(yaml.dumpDocuments([a, b]).ok.get, "a\n...\nb\n")
 
-@test(
-  "a document's root with properties starts the document, before a block collection on the next line"
-)
+@test("a document's root with properties starts the document, before a block collection on the next line")
 rootProperties()
   val root = withAnchor(mapNode([(scalarNode("a"), scalarNode("b"))]), "r")
   assertEq(dumped(root), "&r\na: b\n")
@@ -845,9 +823,8 @@ emitterBadDirectives()
     ]
     assertEq(yaml.emitEvents(events).isErr, true)
   assertEq(
-    emitted(
-      [EventKind.Scalar(None, Some(""), "a", ScalarStyle.Plain)]
-    ).startsWith("error: a tag may not be empty"),
+    emitted([EventKind.Scalar(None, Some(""), "a", ScalarStyle.Plain)])
+      .startsWith("error: a tag may not be empty"),
     true,
   )
 
@@ -858,10 +835,8 @@ badIndent()
     "the indentation must be 1 to 9, not 0 at line 1, column 1",
   )
   assertEq(
-    dumpError(
-      scalarNode("a"),
-      DumpOptions(indent = 10),
-    ).startsWith("the indentation must be 1 to 9"),
+    dumpError(scalarNode("a"), DumpOptions(indent = 10))
+      .startsWith("the indentation must be 1 to 9"),
     true,
   )
 
@@ -982,24 +957,23 @@ class Lcg(seed: long)
     state = state *% long(6364136223846793005) +% long(1442695040888963407)
     int((state >>> 33) rem long(bound))
 
-@test(
-  "longer random strings of tricky characters and words, in every style and place, read back as themselves"
-)
+@test("longer random strings of tricky characters and words, in every style and place, read back as themselves")
 randomStrings()
   val rng = Lcg(42)
-  val pieces = trickyChars.map(c -> c.toString) ++ [
-    "word",
-    "  ",
-    "\n\n",
-    ": ",
-    " #",
-    "---",
-    "...",
-    "é",
-    "\u{85}",
-    "\u{2028}",
-    "\u{feff}",
-  ]
+  val pieces = trickyChars.map(c -> c.toString)
+    ++ [
+      "word",
+      "  ",
+      "\n\n",
+      ": ",
+      " #",
+      "---",
+      "...",
+      "é",
+      "\u{85}",
+      "\u{2028}",
+      "\u{feff}",
+    ]
   val styles = [
     ScalarStyle.Plain,
     ScalarStyle.SingleQuoted,

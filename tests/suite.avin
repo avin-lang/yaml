@@ -102,9 +102,7 @@ wholeSuite()
       check(id) match
         Some(why) -> failures.addOne(s"$id: $why")
         None -> ()
-  println(
-    s"${ids.length - failures.length - pinned.length} of ${ids.length} cases pass; ${pinned.length} pinned"
-  )
+  println(s"${ids.length - failures.length - pinned.length} of ${ids.length} cases pass; ${pinned.length} pinned")
   for f in failures
     println(f)
   assertEq(ids.length, 402)

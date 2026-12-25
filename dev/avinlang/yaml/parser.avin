@@ -120,9 +120,8 @@ class Parser(text: string)
         Ok(Event(StreamEnd, t.start, t.end))
       VersionDirectiveToken(_) | TagDirectiveToken(_, _) | DocumentStartToken -> explicitDocument()
       _ ->
-        if not implicit and not endedExplicitly then return Err(
-          YamlError("expected '---' before another document", t.start)
-        )
+        if not implicit and not endedExplicitly
+          return Err(YamlError("expected '---' before another document", t.start))
         directivesDefault()
         states.addOne(DocumentEndState)
         state = BlockNodeState
@@ -139,25 +138,21 @@ class Parser(text: string)
       t = peek()?
       t.kind match
         VersionDirectiveToken(v) ->
-          if version.isDefined then return Err(
-            YamlError("a document may have only one %YAML directive", t.start)
-          )
-          if not v.startsWith("1.") then return Err(
-            YamlError(s"YAML version $v is not supported", t.start)
-          )
+          if version.isDefined
+            return Err(YamlError("a document may have only one %YAML directive", t.start))
+          if not v.startsWith("1.")
+            return Err(YamlError(s"YAML version $v is not supported", t.start))
           version = Some(v)
           skip()?
         TagDirectiveToken(h, p) ->
-          if tagDirectives.exists(d -> d.handle == h) then return Err(
-            YamlError(s"the tag handle $h is declared twice", t.start)
-          )
+          if tagDirectives.exists(d -> d.handle == h)
+            return Err(YamlError(s"the tag handle $h is declared twice", t.start))
           tagDirectives.addOne(TagDirective(h, p))
           skip()?
         _ -> break
     val declared = tagDirectives.toVector
-    if not (t.kind is DocumentStartToken) then return Err(
-      YamlError("expected '---' after the directives", t.start)
-    )
+    if not (t.kind is DocumentStartToken)
+      return Err(YamlError("expected '---' after the directives", t.start))
     skip()?
     states.addOne(DocumentEndState)
     state = DocumentContentState

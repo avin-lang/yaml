@@ -181,9 +181,7 @@ otherTags()
   assertEq(tagOf("!!set {a, b}"), "tag:yaml.org,2002:set")
   assertEq(tagOf("!point [1, 2]"), "!point")
 
-@test(
-  "a collection's tag on a scalar, and a scalar's or the other collection's on a collection, are errors"
-)
+@test("a collection's tag on a scalar, and a scalar's or the other collection's on a collection, are errors")
 kindMismatch()
   assertEq(errorOf("!!seq a"), "a scalar cannot have the tag !!seq at line 1, column 1")
   assertEq(errorOf("!!map a"), "a scalar cannot have the tag !!map at line 1, column 1")
@@ -298,7 +296,7 @@ billionLaughs()
   val text = StringWriter()
   text.write("a: &a [lol, lol, lol, lol, lol, lol, lol, lol, lol]\n")
   val names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
-  for k in 1 ..< names.length
+  for k in 1..<names.length
     val p = names(k - 1)
     text.write(s"${names(k)}: &${names(k)} [*$p, *$p, *$p, *$p, *$p, *$p, *$p, *$p, *$p]\n")
   val e = yaml.load(text.text).err.get

@@ -77,40 +77,23 @@ decode[A: YamlDecoder](tree: Node) -> Result[A, YamlError] = A.decode(tree)
 
 private keyOf(f: FieldShape) -> string = f.annotation[YamlKey]().map(k -> k.name).getOrElse(f.name)
 
-private nameOf(
-    v: VariantShape
-) -> string = v.annotation[YamlKey]().map(k -> k.name).getOrElse(v.name)
+private nameOf(v: VariantShape) -> string =
+  v.annotation[YamlKey]().map(k -> k.name).getOrElse(v.name)
 
-private tagOf(t: TypeShape) -> string = t.annotation[YamlTag]().map(
-  tag -> tag.key
-).getOrElse("type")
+private tagOf(t: TypeShape) -> string =
+  t.annotation[YamlTag]().map(tag -> tag.key).getOrElse("type")
 
 // Where a node made by an encoder is: nowhere in any text.
 private val nowhere = Mark(0, 0, 0)
 
-private scalarNode(value: string, tag: string) -> Node = Node(
-  NodeKind.Scalar(value, ScalarStyle.Plain),
-  tag,
-  None,
-  nowhere,
-  nowhere,
-)
+private scalarNode(value: string, tag: string) -> Node =
+  Node(NodeKind.Scalar(value, ScalarStyle.Plain), tag, None, nowhere, nowhere)
 
-private sequenceNode(items: Vector[Node]) -> Node = Node(
-  NodeKind.Sequence(items, CollectionStyle.Block),
-  seqTag,
-  None,
-  nowhere,
-  nowhere,
-)
+private sequenceNode(items: Vector[Node]) -> Node =
+  Node(NodeKind.Sequence(items, CollectionStyle.Block), seqTag, None, nowhere, nowhere)
 
-private mappingNode(entries: Vector[(Node, Node)]) -> Node = Node(
-  NodeKind.Mapping(entries, CollectionStyle.Block),
-  mapTag,
-  None,
-  nowhere,
-  nowhere,
-)
+private mappingNode(entries: Vector[(Node, Node)]) -> Node =
+  Node(NodeKind.Mapping(entries, CollectionStyle.Block), mapTag, None, nowhere, nowhere)
 
 private stringNode(value: string) -> Node = scalarNode(value, strTag)
 
@@ -135,15 +118,11 @@ private kindOf(node: Node) -> string
 
 // The error for a node of the wrong kind, at the node. A scalar another schema type took where a
 // string is wanted is told how to be one.
-private expected(what: string, found: Node) -> YamlError = YamlError(
-  s"expected $what, found ${kindOf(found)}",
-  found.start,
-)
+private expected(what: string, found: Node) -> YamlError =
+  YamlError(s"expected $what, found ${kindOf(found)}", found.start)
 
-private outOfRange(what: string, found: Node) -> YamlError = YamlError(
-  s"the number ${found.text.getOrElse("")} is out of range for $what",
-  found.start,
-)
+private outOfRange(what: string, found: Node) -> YamlError =
+  YamlError(s"the number ${found.text.getOrElse("")} is out of range for $what", found.start)
 
 // A key as a path step names it: a scalar's text, or a collection's flow-style text.
 private keyText(key: Node) -> string = key.text match
@@ -225,9 +204,10 @@ impl YamlDecoder for BigDecimal
       if node.asBigInt is Some(n) then return Ok(BigDecimal.fromBigInt(n))
     if node.tag == floatTag
       if BigDecimal.parse(node.text.getOrElse("")) is Some(d) then return Ok(d)
-      return Err(
-        YamlError(s"the float ${node.text.getOrElse("")} is not a decimal number", node.start)
-      )
+      return Err(YamlError(
+        s"the float ${node.text.getOrElse("")} is not a decimal number",
+        node.start,
+      ))
     Err(expected("a decimal number", node))
 
 impl YamlEncoder for string
@@ -238,7 +218,8 @@ impl YamlDecoder for string
   static decode(node: Node) -> Result[string, YamlError] = node.asString match
     Some(s) -> Ok(s)
     None ->
-      val hint = if node.isScalar and not node.isNull then " (quote it to read it as a string)" else ""
+      val hint =
+        if node.isScalar and not node.isNull then " (quote it to read it as a string)" else ""
       Err(YamlError(s"expected a string, found ${kindOf(node)}$hint", node.start))
 
 impl YamlEncoder for Node
@@ -272,9 +253,8 @@ impl[A: YamlEncoder] YamlEncoder for List[A]
   encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
 
 impl[A: YamlDecoder] YamlDecoder for List[A]
-  static decode(node: Node) -> Result[List[A], YamlError] = decodeItems[A](node).map(
-    items -> items.toList
-  )
+  static decode(node: Node) -> Result[List[A], YamlError] =
+    decodeItems[A](node).map(items -> items.toList)
 
 private encodeItems[A: YamlEncoder](items: Iterable[A], omitNone: bool) -> Node
   val out = Buffer[Node]()
@@ -305,19 +285,15 @@ impl[A: YamlEncoder] YamlEncoder for HashSet[A]
   encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
 
 impl[A: YamlDecoder] YamlDecoder for HashSet[A]
-  static decode(node: Node) -> Result[HashSet[A], YamlError] = decodeSet(
-    node,
-    HashSet.newBuilder[A](),
-  )
+  static decode(node: Node) -> Result[HashSet[A], YamlError] =
+    decodeSet(node, HashSet.newBuilder[A]())
 
 impl[A: YamlEncoder] YamlEncoder for TreeSet[A]
   encode(omitNone: bool) -> Node = encodeItems(self, omitNone)
 
 impl[A: YamlDecoder] YamlDecoder for TreeSet[A]
-  static decode(node: Node) -> Result[TreeSet[A], YamlError] = decodeSet(
-    node,
-    TreeSet.newBuilder[A](),
-  )
+  static decode(node: Node) -> Result[TreeSet[A], YamlError] =
+    decodeSet(node, TreeSet.newBuilder[A]())
 
 private val setTag = "tag:yaml.org,2002:set"
 
@@ -351,28 +327,22 @@ impl[K: YamlEncoder, A: YamlEncoder] YamlEncoder for Map[K, A]
   isYamlNone() -> bool = false
 
 impl[K: YamlDecoder, A: YamlDecoder] YamlDecoder for Map[K, A]
-  static decode(node: Node) -> Result[Map[K, A], YamlError] = decodeEntries(
-    node,
-    Map.newBuilder[K, A](),
-  )
+  static decode(node: Node) -> Result[Map[K, A], YamlError] =
+    decodeEntries(node, Map.newBuilder[K, A]())
 
 impl[K: YamlEncoder, A: YamlEncoder] YamlEncoder for HashMap[K, A]
   encode(omitNone: bool) -> Node = encodeEntries(self.iterator(), omitNone)
 
 impl[K: YamlDecoder, A: YamlDecoder] YamlDecoder for HashMap[K, A]
-  static decode(node: Node) -> Result[HashMap[K, A], YamlError] = decodeEntries(
-    node,
-    HashMap.newBuilder[K, A](),
-  )
+  static decode(node: Node) -> Result[HashMap[K, A], YamlError] =
+    decodeEntries(node, HashMap.newBuilder[K, A]())
 
 impl[K: YamlEncoder, A: YamlEncoder] YamlEncoder for TreeMap[K, A]
   encode(omitNone: bool) -> Node = encodeEntries(self.iterator(), omitNone)
 
 impl[K: YamlDecoder, A: YamlDecoder] YamlDecoder for TreeMap[K, A]
-  static decode(node: Node) -> Result[TreeMap[K, A], YamlError] = decodeEntries(
-    node,
-    TreeMap.newBuilder[K, A](),
-  )
+  static decode(node: Node) -> Result[TreeMap[K, A], YamlError] =
+    decodeEntries(node, TreeMap.newBuilder[K, A]())
 
 private encodeEntries[K: YamlEncoder, A: YamlEncoder](
     entries: Iterator[(K, A)],
@@ -434,7 +404,8 @@ derive YamlDecoder for T
 private keyTable(v: VariantShape) -> HashMap[string, int]
   var table = HashMap.empty[string, int]()
   for f in v.fields
-    if not f.has(YamlOmit) and not table.contains(keyOf(f)) then table = table.updated(keyOf(f), f.index)
+    if not f.has(YamlOmit) and not table.contains(keyOf(f))
+      table = table.updated(keyOf(f), f.index)
   table
 
 private class FieldReader(node: Node, tables: Vector[HashMap[string, int]])
@@ -474,15 +445,12 @@ impl ShapeBuilder[YamlError] for FieldReader
         return Ok(Some(i))
     Ok(None)
 
-  duplicate(f: FieldShape) -> YamlError = YamlError(
-    s"duplicate field \"${keyOf(f)}\"",
-    current.start,
-  )
+  duplicate(f: FieldShape) -> YamlError =
+    YamlError(s"duplicate field \"${keyOf(f)}\"", current.start)
 
 impl FieldReader
-  field[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] = F.decode(current).mapErr(
-    e -> e.inField(keyOf(f))
-  )
+  field[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] =
+    F.decode(current).mapErr(e -> e.inField(keyOf(f)))
 
   missing[F: YamlDecoder](f: FieldShape) -> Result[F, YamlError] = F.whenMissing match
     Some(value) -> Ok(value)

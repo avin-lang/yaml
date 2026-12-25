@@ -23,16 +23,10 @@ normal(k: EventKind, styles: bool) -> EventKind = k match
   EventKind.DocumentStart(_, v, t) -> EventKind.DocumentStart(false, v, t)
   EventKind.DocumentEnd(_) -> EventKind.DocumentEnd(false)
   EventKind.Scalar(a, t, v, s) -> EventKind.Scalar(a, t, v, if styles then s else ScalarStyle.Plain)
-  EventKind.SequenceStart(a, t, s) -> EventKind.SequenceStart(
-    a,
-    t,
-    if styles then s else CollectionStyle.Block,
-  )
-  EventKind.MappingStart(a, t, s) -> EventKind.MappingStart(
-    a,
-    t,
-    if styles then s else CollectionStyle.Block,
-  )
+  EventKind.SequenceStart(a, t, s) ->
+    EventKind.SequenceStart(a, t, if styles then s else CollectionStyle.Block)
+  EventKind.MappingStart(a, t, s) ->
+    EventKind.MappingStart(a, t, if styles then s else CollectionStyle.Block)
   _ -> k
 
 // Whether a marker the original document has is still there.

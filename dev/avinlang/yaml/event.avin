@@ -56,7 +56,8 @@ impl Display for YamlError
   display(out: Writer, spec: FormatSpec)
     val place = if path.isEmpty then "" else s"${pathText()}: "
     out.writeField(
-      if mark.line == 0 then s"$place$message" else s"$place$message at line ${mark.line}, column ${mark.column}",
+      if mark.line == 0 then s"$place$message"
+      else s"$place$message at line ${mark.line}, column ${mark.column}",
       spec,
     )
 

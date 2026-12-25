@@ -112,9 +112,7 @@ realSpecials()
   assertEq(write(Box(real.NegativeInfinity)), "item: -.inf\n")
   assertEq(write(Box(real.NaN)), "item: .nan\n")
 
-@test(
-  "a whole real writes with a fraction so it reads back as a float, and a string that looks like a number is quoted"
-)
+@test("a whole real writes with a fraction so it reads back as a float, and a string that looks like a number is quoted")
 writtenForms()
   assertEq(write(Box(3.0)), "item: 3.0\n")
   assertEq(yaml.load(write(Box(3.0))).ok.get("item").tag, yaml.floatTag)
@@ -170,9 +168,7 @@ omitNone()
 
 // --- the key policy ---
 
-@test(
-  "a key no field has is skipped whatever its value, and a key that is not a string never names a field"
-)
+@test("a key no field has is skipped whatever its value, and a key that is not a string never names a field")
 extraKeys()
   assertEq(read[Server]("host: a\nport: 1\nweight: 3\nnested: {deep: [1, 2]}"), Server("a", 1))
   assertEq(read[Server]("host: a\nport: 1\n1: x\n[a]: y\n? {k: v}\n: z"), Server("a", 1))
@@ -189,9 +185,7 @@ renamed()
 
 // --- variants ---
 
-@test(
-  "a type of several variants writes its variant's name first under type, a variant with no fields too"
-)
+@test("a type of several variants writes its variant's name first under type, a variant with no fields too")
 variants()
   assertEq(write[Shape](Circle(1.5)), "type: Circle\nradius: 1.5\n")
   assertEq(write[Shape](Rect(1.0, 2.0)), "type: Rect\nwidth: 1.0\nheight: 2.0\n")
@@ -228,13 +222,8 @@ typedCollections()
 
 @test("empty collections write in flow style and read back")
 typedEmptyCollections()
-  val c = Collections(
-    [],
-    List(),
-    Map(),
-    HashMap.empty[int, string](),
-    TreeMap.empty[string, bool](),
-  )
+  val c =
+    Collections([], List(), Map(), HashMap.empty[int, string](), TreeMap.empty[string, bool]())
   assertEq(write(c), "v: []\nl: []\nm: {}\nh: {}\nt: {}\n")
   assertEq(read[Collections](write(c)), c)
 
@@ -286,9 +275,8 @@ generic()
 
 @test("a recursive type reads and writes to any depth")
 recursive()
-  val t = read[Tree](
-    "label: a\nchildren:\n  - label: b\n    children: [{label: c}]\n  - label: d\n"
-  )
+  val t =
+    read[Tree]("label: a\nchildren:\n  - label: b\n    children: [{label: c}]\n  - label: d\n")
   assertEq(t, Tree("a", [Tree("b", [Tree("c")]), Tree("d")]))
   assertEq(roundTrips(t), true)
 
@@ -302,9 +290,8 @@ classes()
 
 @test("an alias decodes into the value its anchor names, each place it is written")
 aliases()
-  val c = read[Config](
-    "name: app\nbase: &b {host: h, port: 1}\nservers: [*b, *b, {host: i, port: 2}]"
-  )
+  val c =
+    read[Config]("name: app\nbase: &b {host: h, port: 1}\nservers: [*b, *b, {host: i, port: 2}]")
   assertEq(c.servers, [Server("h", 1), Server("h", 1), Server("i", 2)])
   assertEq(read[Box[Vector[int]]]("item: [&x 5, *x, *x]").item, [5, 5, 5])
   assertEq(read[Grid]("cells:\n  &k [0]: a\nalso: *k").cells([0]), "a")
